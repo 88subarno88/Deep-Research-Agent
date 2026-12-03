@@ -18,3 +18,9 @@ __pycache__/
 .env.bak
 *.bak
 .env.*
+
+# Local secrets (settings are read from .env; nothing reads st.secrets)
+.streamlit/secrets.toml
+
+# Editor leftovers
+.cph/
