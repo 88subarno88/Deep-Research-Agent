@@ -178,7 +178,9 @@ flowchart TB
 ```
 deep-research-agent/
 ├── README.md                  # this file
-├── requirements.txt           # Python dependencies
+├── pyproject.toml             # dependencies, ruff and pytest config
+├── uv.lock                    # exact pinned versions (uv sync)
+├── requirements.txt           # the same pins exported for pip
 ├── .env.example               # which keys to set (copy to .env)
 ├── docker-compose.yml         # one command to start Postgres + pgvector
 │
@@ -260,10 +262,13 @@ deep-research-agent/
 
 ## How to run it
 
-**1. Install dependencies** (a Python virtual environment is recommended):
+**1. Install dependencies** with [uv](https://docs.astral.sh/uv/), which creates
+`.venv/` and installs the exact versions in `uv.lock`:
 ```bash
-pip install -r requirements.txt
+uv sync --all-extras          # core + Streamlit UI + optional tracing
+source .venv/bin/activate
 ```
+Without uv, `pip install -r requirements.txt` installs the same pinned versions.
 
 **2. Set up your keys.** Copy the example file and fill it in:
 ```bash
