@@ -15,8 +15,8 @@ class Settings(BaseSettings):
     gemini_api_keys: str = ""   # comma-separated extras for rotation
     tavily_api_key: str = ""
 
-    # Database (matches the docker-compose Postgres+pgvector service)
-    database_url: str = "postgresql://research:research@localhost:5432/research"
+    # Database (matches the docker-compose Postgres+pgvector service, host port 5433)
+    database_url: str = "postgresql://research:research@localhost:5433/research"
 
     # Model registry
     primary_provider: str = "gemini"          # "gemini" | "ollama"

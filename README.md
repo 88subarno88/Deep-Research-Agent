@@ -277,7 +277,7 @@ cp .env.example .env
 `.env` needs:
 ```
 TAVILY_API_KEY=your_tavily_key
-DATABASE_URL=postgresql://research:research@localhost:5432/research
+DATABASE_URL=postgresql://research:research@localhost:5433/research
 # Optional, only if you use --provider gemini:
 GEMINI_API_KEY=your_gemini_key
 ```
