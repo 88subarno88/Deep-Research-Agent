@@ -1,26 +1,25 @@
-# Virtual Environments
-my_project_env/
+# Virtual environments
+.venv/
 venv/
+my_project_env/
 
-# Environment Variables / Secrets
+# Secrets and local settings (settings are read from .env; nothing reads st.secrets)
 .env
-
-# Python Cache files (prevents annoying __pycache__ folders from uploading)
-__pycache__/
-*.pyc
-
-# VS Code settings (optional, but good practice)
-.vscode/
-.cph/.env
-.env.bak
-*.bak
-.env
-.env.bak
-*.bak
 .env.*
-
-# Local secrets (settings are read from .env; nothing reads st.secrets)
+!.env.example
+*.bak
 .streamlit/secrets.toml
 
-# Editor leftovers
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Editors
+.vscode/
 .cph/
+
+# Eval artifacts too large for git (published on GitHub Releases instead)
+evals/runs/
+corpus/*.dump
