@@ -260,7 +260,7 @@ deep-research-agent/
 | Language         | Python 3.11+, `asyncio`                             |
 | LLM (agent+judge)| `qwen2.5:7b` via **Ollama** (local, free)           |
 | LLM (alternative)| Gemini 2.5 Flash (cloud) — supported via `--provider gemini` |
-| Embeddings       | `all-MiniLM-L6-v2` (sentence-transformers, local, 384-dim) |
+| Embeddings       | `BAAI/bge-small-en-v1.5` (sentence-transformers, local, 384-dim, 512-token window) |
 | Reranker         | `bge-reranker-base` cross-encoder (local)           |
 | Vector store     | **pgvector** on Postgres                            |
 | Web tools        | Tavily, Wikipedia API, arXiv API, httpx + BeautifulSoup, Jina Reader |

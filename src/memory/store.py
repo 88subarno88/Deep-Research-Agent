@@ -3,6 +3,7 @@ Memory store (pgvector on Postgres).
 
 Owns the connection pool and all SQL. Exposes:
   - init_schema()                 apply pending migrations (see migrate.py) at startup
+  - check_embedding_model(name)   refuse to mix vectors from two embedding models
   - upsert_document(...)          write a scraped doc + its chunks (with embeddings)
   - dense_search(vec, k)          vector cosine nearest neighbours  -> the 'dense' arm
   - keyword_search(query, k)      full-text ranking (~BM25)         -> the 'sparse' arm
@@ -19,6 +20,19 @@ from pgvector.asyncpg import register_vector
 
 from src.config import settings
 from src.memory.migrate import apply_migrations
+
+
+class EmbeddingModelMismatch(RuntimeError):
+    """The database holds vectors from a different embedding model."""
+
+    def __init__(self, stored: str, configured: str):
+        super().__init__(
+            f"memory holds vectors from {stored}, but EMBEDDING_MODEL is {configured}. "
+            "Vectors from different models can't be compared. Use the old model, or "
+            "start with empty memory: docker compose down -v && docker compose up -d"
+        )
+        self.stored = stored
+        self.configured = configured
 
 
 @dataclass
@@ -60,6 +74,29 @@ class MemoryStore:
         pool = await self.connect()
         async with pool.acquire() as conn:
             return await apply_migrations(conn)
+
+    async def check_embedding_model(self, model_name: str) -> None:
+        """Record the embedding model, or raise if memory holds another model's vectors.
+
+        Switching models is allowed while memory has no chunks.
+        """
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                stored = await conn.fetchval(
+                    "SELECT value FROM memory_meta WHERE key = 'embedding_model' FOR UPDATE"
+                )
+                if stored == model_name:
+                    return
+                if stored is not None and await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM chunks)"
+                ):
+                    raise EmbeddingModelMismatch(stored, model_name)
+                await conn.execute(
+                    """INSERT INTO memory_meta (key, value) VALUES ('embedding_model', $1)
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""",
+                    model_name,
+                )
 
     # ---- writes ----
     async def upsert_document(

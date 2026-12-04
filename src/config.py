@@ -25,9 +25,12 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
 
-    # Local embedding model (384 dims -> matches vector(384) in migrations/001_init.sql)
-    embedding_model: str = "all-MiniLM-L6-v2"
+    # Local embedding model (384 dims -> matches vector(384) in migrations/001_init.sql).
+    # bge-small-en-v1.5 reads 512 tokens, so a whole 500-token chunk is embedded.
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dim: int = 384
+    # Instruction BGE models expect in front of retrieval queries (not passages).
+    embedding_query_prefix: str = "Represent this sentence for searching relevant passages: "
 
     # Cross-encoder reranker (local, lazy-loaded; skips if download fails)
     reranker_model: str = "BAAI/bge-reranker-base"

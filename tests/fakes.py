@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable
 from itertools import count
 
-from src.memory.store import Retrieved
+from src.memory.store import EmbeddingModelMismatch, Retrieved
 from src.models.llm import LLMResponse
 
 
@@ -72,17 +72,18 @@ class FakeEmbedder:
     def __init__(self, dim: int = 384):
         self.dim = dim
         self.model_name = "fake-embedder"
+        self.max_tokens = 512
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._vector(t) for t in texts]
 
-    def embed_one(self, text: str) -> list[float]:
+    def embed_query(self, text: str) -> list[float]:
         return self._vector(text)
 
     async def embed_async(self, texts: list[str]) -> list[list[float]]:
         return self.embed(texts)
 
-    async def embed_one_async(self, text: str) -> list[float]:
+    async def embed_query_async(self, text: str) -> list[float]:
         return self._vector(text)
 
     def _vector(self, text: str) -> list[float]:
@@ -104,6 +105,7 @@ class FakeStore:
     def __init__(self):
         self.chunks: list[dict] = []
         self.documents: list[dict] = []
+        self.embedding_model: str | None = None
         self._ids = count(1)
 
     async def init_schema(self):
@@ -111,6 +113,11 @@ class FakeStore:
 
     async def close(self):
         return None
+
+    async def check_embedding_model(self, model_name: str) -> None:
+        if self.embedding_model not in (None, model_name) and self.chunks:
+            raise EmbeddingModelMismatch(self.embedding_model, model_name)
+        self.embedding_model = model_name
 
     async def upsert_document(self, url, title, content, chunks, embeddings) -> int:
         doc_id = len(self.documents) + 1
