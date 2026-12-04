@@ -25,9 +25,12 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
 
-    # Local embedding model (384 dims -> matches schema.sql vector(384))
-    embedding_model: str = "all-MiniLM-L6-v2"
+    # Local embedding model (384 dims -> matches vector(384) in migrations/001_init.sql).
+    # bge-small-en-v1.5 reads 512 tokens, so a whole 500-token chunk is embedded.
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dim: int = 384
+    # Instruction BGE models expect in front of retrieval queries (not passages).
+    embedding_query_prefix: str = "Represent this sentence for searching relevant passages: "
 
     # Cross-encoder reranker (local, lazy-loaded; skips if download fails)
     reranker_model: str = "BAAI/bge-reranker-base"
@@ -35,6 +38,11 @@ class Settings(BaseSettings):
     # RAG knobs
     chunk_size_tokens: int = 500
     chunk_overlap_tokens: int = 50
+    # Whole pages are chunked; this only guards against pathological pages
+    # (a 200k-character page is ~75 chunks).
+    max_page_chars: int = 200_000
+    # Don't re-read a URL stored within this many days.
+    refetch_after_days: float = 7.0
     retrieval_k: int = 5
     overfetch_k: int = 20
     rrf_k: int = 60
@@ -48,7 +56,6 @@ class Settings(BaseSettings):
 
     # Cost & latency budget
     max_tokens_per_query: int = 120_000
-    enable_cache: bool = True
 
     # DEBUG | INFO | WARNING | ERROR
     log_level: str = "INFO"

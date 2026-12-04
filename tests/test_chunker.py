@@ -1,12 +1,21 @@
-"""Tests for the deterministic recursive chunker."""
+"""Tests for the deterministic recursive chunker.
+
+Sizes are counted with tests.fakes.subword_tokens, a stand-in tokenizer where
+long words cost several tokens. tests/test_chunker_tokenizer.py repeats the
+size bound with the embedding model's real tokenizer.
+"""
 
 from __future__ import annotations
 
+import functools
 import random
 
 import pytest
 
-from src.memory.chunker import _approx_tokens, chunk_text
+from src.memory import chunker
+from tests.fakes import subword_tokens
+
+chunk_text = functools.partial(chunker.chunk_text, count_tokens=subword_tokens)
 
 
 def _paragraphs(n: int, seed: int = 0) -> str:
@@ -31,7 +40,7 @@ def test_empty_input_gives_no_chunks(text):
 def test_short_paragraph_is_one_chunk_with_whitespace_normalised():
     chunks = chunk_text("Hybrid  search\tfuses rankings.", chunk_size=50, overlap=10)
     assert [c.content for c in chunks] == ["Hybrid search fuses rankings."]
-    assert chunks[0].token_count == _approx_tokens("Hybrid search fuses rankings.")
+    assert chunks[0].token_count == subword_tokens("Hybrid search fuses rankings.")
 
 
 @pytest.mark.parametrize("chunk_size,overlap", [(40, 0), (40, 10), (80, 30), (120, 60)])
@@ -40,7 +49,7 @@ def test_no_chunk_exceeds_chunk_size(chunk_size, overlap, seed):
     chunks = chunk_text(_paragraphs(12, seed), chunk_size=chunk_size, overlap=overlap)
     assert len(chunks) > 1
     for c in chunks:
-        assert c.token_count == _approx_tokens(c.content)
+        assert c.token_count == subword_tokens(c.content)
         assert c.token_count <= chunk_size, c.content
 
 
@@ -70,6 +79,37 @@ def test_very_long_sentence_without_punctuation_splits_by_words():
     assert len(chunks) > 1
     assert all(c.token_count <= 30 for c in chunks)
     assert " ".join(c.content for c in chunks).split() == words
+
+
+def test_dense_text_is_sized_by_tokens_not_words():
+    # Few words, many tokens: a word-count estimate would call this one small
+    # chunk, but at ~20 tokens per URL it needs several.
+    urls = " ".join(f"https://example.org/api/v{i}/resources?id={i * 7919}" for i in range(40))
+    chunks = chunk_text(urls, chunk_size=60, overlap=0)
+    assert len(chunks) > 1
+    assert all(subword_tokens(c.content) <= 60 for c in chunks)
+
+
+def test_a_single_word_longer_than_a_chunk_is_split_by_characters():
+    blob = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" * 40  # no spaces, ~350 tokens
+    chunks = chunk_text(f"Before. {blob} After.", chunk_size=50, overlap=0)
+    assert all(c.token_count <= 50 for c in chunks)
+    assert "".join(c.content for c in chunks).replace(" ", "") == f"Before.{blob}After."
+
+
+@pytest.mark.parametrize("chunk_size,overlap", [(30, 0), (64, 16), (128, 40)])
+def test_mixed_hard_text_stays_within_the_limit(chunk_size, overlap):
+    text = "\n\n".join(
+        [
+            _paragraphs(4, seed=7),
+            "def f(x): return {'k': [x**2 for x in range(10)]}  # code " * 20,
+            "Ünïcödé façade naïveté — ‘quotes’ … 東京 データ " * 15,
+            "0x" + "ff" * 300,
+            "See https://en.wikipedia.org/wiki/Reciprocal_rank_fusion?x=1&y=2 " * 10,
+        ]
+    )
+    chunks = chunk_text(text, chunk_size=chunk_size, overlap=overlap)
+    assert all(subword_tokens(c.content) <= chunk_size for c in chunks)
 
 
 def test_output_is_deterministic():

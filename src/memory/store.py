@@ -2,27 +2,45 @@
 Memory store (pgvector on Postgres).
 
 Owns the connection pool and all SQL. Exposes:
-  - init_schema()                 run schema.sql once at startup
-  - upsert_document(...)          write a scraped doc + its chunks (with embeddings)
+  - init_schema()                 apply pending migrations (see migrate.py) at startup
+  - check_embedding_model(name)   refuse to mix vectors from two embedding models
+  - upsert_document(...)          store a page as its source's one document:
+                                  skip it if unchanged, replace it if changed
+  - document_hash / fresh_urls    let the worker skip unchanged or recent pages
   - dense_search(vec, k)          vector cosine nearest neighbours  -> the 'dense' arm
   - keyword_search(query, k)      full-text ranking (~BM25)         -> the 'sparse' arm
-  - cache_get / cache_set         repeated-subquestion cache
 
 We register pgvector's asyncpg codec so we can pass/receive Python lists directly.
 """
 
 from __future__ import annotations
 
-import json
+import hashlib
 from dataclasses import dataclass
-from pathlib import Path
 
 import asyncpg
 from pgvector.asyncpg import register_vector
 
 from src.config import settings
+from src.memory.migrate import apply_migrations
 
-_SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+
+def content_hash(text: str) -> str:
+    """SHA-256 of the UTF-8 text, in hex. Migration 004 computes the same in SQL."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class EmbeddingModelMismatch(RuntimeError):
+    """The database holds vectors from a different embedding model."""
+
+    def __init__(self, stored: str, configured: str):
+        super().__init__(
+            f"memory holds vectors from {stored}, but EMBEDDING_MODEL is {configured}. "
+            "Vectors from different models can't be compared. Use the old model, or "
+            "start with empty memory: docker compose down -v && docker compose up -d"
+        )
+        self.stored = stored
+        self.configured = configured
 
 
 @dataclass
@@ -59,10 +77,34 @@ class MemoryStore:
             await self._pool.close()
             self._pool = None
 
-    async def init_schema(self):
+    async def init_schema(self) -> list[int]:
+        """Bring the database up to the latest schema; return the versions applied."""
         pool = await self.connect()
         async with pool.acquire() as conn:
-            await conn.execute(_SCHEMA_PATH.read_text())
+            return await apply_migrations(conn)
+
+    async def check_embedding_model(self, model_name: str) -> None:
+        """Record the embedding model, or raise if memory holds another model's vectors.
+
+        Switching models is allowed while memory has no chunks.
+        """
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                stored = await conn.fetchval(
+                    "SELECT value FROM memory_meta WHERE key = 'embedding_model' FOR UPDATE"
+                )
+                if stored == model_name:
+                    return
+                if stored is not None and await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM chunks)"
+                ):
+                    raise EmbeddingModelMismatch(stored, model_name)
+                await conn.execute(
+                    """INSERT INTO memory_meta (key, value) VALUES ('embedding_model', $1)
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""",
+                    model_name,
+                )
 
     # ---- writes ----
     async def upsert_document(
@@ -72,21 +114,42 @@ class MemoryStore:
         content: str,
         chunks: list,  # list[Chunk]
         embeddings: list[list[float]],
-    ) -> int:
+    ) -> str:
+        """Store a page as the one document of its source.
+
+        Returns "inserted" for a new source, "unchanged" if the stored copy has
+        the same content (nothing is written but the fetch time), or "replaced"
+        if the content changed (the old document and its chunks are deleted).
+
+        Upserting the source row locks it, so two workers storing the same URL
+        at once take turns, and the second sees the first one's document.
+        """
+        digest = content_hash(content)
         pool = await self.connect()
         async with pool.acquire() as conn:
             async with conn.transaction():
                 source_id = await conn.fetchval(
                     """INSERT INTO sources (url, title) VALUES ($1, $2)
-                       ON CONFLICT (url) DO UPDATE SET title = EXCLUDED.title
+                       ON CONFLICT (url)
+                       DO UPDATE SET title = EXCLUDED.title, fetched_at = now()
                        RETURNING id""",
                     url,
                     title,
                 )
+                old = await conn.fetchrow(
+                    "SELECT id, content_hash FROM documents WHERE source_id = $1", source_id
+                )
+                if old is not None and old["content_hash"] == digest:
+                    return "unchanged"
+                if old is not None:
+                    await conn.execute("DELETE FROM documents WHERE id = $1", old["id"])
+
                 doc_id = await conn.fetchval(
-                    "INSERT INTO documents (source_id, content) VALUES ($1, $2) RETURNING id",
+                    """INSERT INTO documents (source_id, content, content_hash)
+                       VALUES ($1, $2, $3) RETURNING id""",
                     source_id,
                     content,
+                    digest,
                 )
                 rows = [
                     (doc_id, url, title, c.content, emb, c.token_count)
@@ -98,7 +161,40 @@ class MemoryStore:
                        VALUES ($1, $2, $3, $4, $5, $6)""",
                     rows,
                 )
-        return doc_id
+        return "inserted" if old is None else "replaced"
+
+    async def touch_source(self, url: str) -> None:
+        """Mark a source as just fetched, after finding its content unchanged."""
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE sources SET fetched_at = now() WHERE url = $1", url)
+
+    async def document_hash(self, url: str) -> str | None:
+        """Content hash of the stored copy of `url`, or None if there isn't one."""
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            return await conn.fetchval(
+                """SELECT d.content_hash FROM documents d
+                   JOIN sources s ON s.id = d.source_id
+                   WHERE s.url = $1""",
+                url,
+            )
+
+    async def fresh_urls(self, urls: list[str], max_age_days: float) -> set[str]:
+        """The URLs among `urls` that are stored and were fetched within max_age_days."""
+        if not urls:
+            return set()
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT s.url FROM sources s
+                   JOIN documents d ON d.source_id = s.id
+                   WHERE s.url = ANY($1::text[])
+                     AND s.fetched_at > now() - $2 * interval '1 day'""",
+                list(urls),
+                float(max_age_days),
+            )
+        return {r["url"] for r in rows}
 
     # ---- reads ----
     async def dense_search(self, query_embedding: list[float], k: int) -> list[Retrieved]:
@@ -135,27 +231,6 @@ class MemoryStore:
             Retrieved(r["id"], r["content"], r["source_url"], r["source_title"], float(r["score"]))
             for r in rows
         ]
-
-    # ---- cache ----
-    async def cache_get(self, key: str):
-        if not settings.enable_cache:
-            return None
-        pool = await self.connect()
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT payload FROM query_cache WHERE cache_key = $1", key)
-        return json.loads(row["payload"]) if row else None
-
-    async def cache_set(self, key: str, payload: dict):
-        if not settings.enable_cache:
-            return
-        pool = await self.connect()
-        async with pool.acquire() as conn:
-            await conn.execute(
-                """INSERT INTO query_cache (cache_key, payload) VALUES ($1, $2)
-                   ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload""",
-                key,
-                json.dumps(payload),
-            )
 
     async def count_chunks(self) -> int:
         pool = await self.connect()

@@ -37,3 +37,44 @@ jobs:
 
       - name: Lint and unit tests
         run: make check RUN="uv run --no-sync"
+
+  integration:
+    name: Integration tests (pgvector)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        # Same image as docker-compose.yml.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: research
+          POSTGRES_PASSWORD: research
+          POSTGRES_DB: research
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U research"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://research:research@localhost:5432/research
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      # Same slim install as the unit-test job: these tests use the fake
+      # embedder, so the ML stack isn't needed.
+      - name: Install locked dependencies without the ML stack
+        run: |
+          uv export --frozen --no-hashes --group dev --no-emit-project \
+            --prune sentence-transformers -o "$RUNNER_TEMP/requirements-ci.txt"
+          uv venv
+          uv pip install -r "$RUNNER_TEMP/requirements-ci.txt"
+
+      - name: Integration tests
+        run: make test-integration RUN="uv run --no-sync"

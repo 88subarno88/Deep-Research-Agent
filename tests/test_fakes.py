@@ -36,9 +36,9 @@ def test_fake_embedder_is_deterministic_and_normalised(fake_embedder):
 
 
 def test_fake_embedder_ranks_shared_words_higher(fake_embedder):
-    query = fake_embedder.embed_one("hybrid search fusion")
-    close = fake_embedder.embed_one("hybrid search with rank fusion")
-    far = fake_embedder.embed_one("baking sourdough bread")
+    query = fake_embedder.embed_query("hybrid search fusion")
+    close = fake_embedder.embed_query("hybrid search with rank fusion")
+    far = fake_embedder.embed_query("baking sourdough bread")
     sim = lambda u, v: sum(x * y for x, y in zip(u, v, strict=True))  # noqa: E731
     assert sim(query, close) > sim(query, far)
 
@@ -50,7 +50,7 @@ async def test_fake_store_dense_and_keyword_search(fake_store, fake_embedder):
         "https://example.org/rrf", "RRF", " ".join(texts), chunks, fake_embedder.embed(texts)
     )
 
-    dense = await fake_store.dense_search(fake_embedder.embed_one("rank fusion"), k=1)
+    dense = await fake_store.dense_search(fake_embedder.embed_query("rank fusion"), k=1)
     sparse = await fake_store.keyword_search("pgvector embeddings", k=5)
 
     assert await fake_store.count_chunks() == 2

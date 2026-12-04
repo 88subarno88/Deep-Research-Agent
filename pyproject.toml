@@ -11,7 +11,7 @@ dependencies = [
     "pgvector>=0.3.0",
     "pydantic>=2.6",
     "pydantic-settings>=2.2",
-    "sentence-transformers>=2.7.0",
+    "sentence-transformers>=6.0",
 ]
 
 [project.optional-dependencies]
@@ -51,7 +51,9 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 # No test may touch the network: real LLM, search and scrape calls are faked.
 # Unix sockets stay allowed because asyncio's event loop uses them internally.
-addopts = "--disable-socket --allow-unix-socket"
+# Integration tests (tests/integration/, which re-enable sockets) are skipped
+# unless selected with `-m integration`; a later -m on the command line wins.
+addopts = "--disable-socket --allow-unix-socket -m 'not integration'"
 markers = [
-    "integration: needs a running Postgres with pgvector",
+    "integration: needs a running Postgres with pgvector (make test-integration)",
 ]

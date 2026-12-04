@@ -61,12 +61,12 @@ class Retriever:
 
     async def retrieve(self, query: str, strategy: str = "rerank") -> RetrievalResult:
         if strategy == "dense_only":
-            qvec = await self.embedder.embed_one_async(query)
+            qvec = await self.embedder.embed_query_async(query)
             chunks = await self.store.dense_search(qvec, settings.retrieval_k)
             return RetrievalResult(chunks, "dense_only")
 
         # hybrid + rerank both start by over-fetching from both arms in parallel.
-        qvec = await self.embedder.embed_one_async(query)
+        qvec = await self.embedder.embed_query_async(query)
         dense, sparse = await asyncio.gather(
             self.store.dense_search(qvec, settings.overfetch_k),
             self.store.keyword_search(query, settings.overfetch_k),

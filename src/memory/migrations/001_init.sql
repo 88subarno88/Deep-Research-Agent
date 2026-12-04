@@ -1,5 +1,7 @@
--- Memory plane schema (Postgres + pgvector).
--- Run automatically by store.init_schema(); also safe to run by hand with psql.
+-- 001: initial memory schema (Postgres + pgvector).
+--
+-- Written with IF NOT EXISTS so it also applies cleanly to a database created
+-- by the old schema.sql, before migrations existed.
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -19,7 +21,7 @@ CREATE TABLE IF NOT EXISTS documents (
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
--- The retrieval unit. embedding dim MUST match settings.embedding_dim (384).
+-- The retrieval unit. The vector size must match settings.embedding_dim (384).
 CREATE TABLE IF NOT EXISTS chunks (
     id          SERIAL PRIMARY KEY,
     document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE,

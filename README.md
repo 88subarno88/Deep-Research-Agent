@@ -209,7 +209,8 @@ deep-research-agent/
 │   │   ├── chunker.py         # splits text into overlapping chunks
 │   │   ├── store.py           # pgvector: save chunks, vector + keyword search
 │   │   ├── retrieval.py       # the 3 strategies: dense / hybrid / rerank
-│   │   └── schema.sql         # database tables (sources, documents, chunks)
+│   │   ├── migrate.py         # applies the numbered SQL migrations at startup
+│   │   └── migrations/        # 001_init.sql, ...: tables (sources, documents, chunks)
 │   │
 │   ├── tools/
 │   │   ├── search.py          # Tavily + Wikipedia + arXiv
@@ -226,12 +227,15 @@ deep-research-agent/
 │
 ├── tests/
 │   ├── fakes.py               # offline stand-ins: LLM, embedder, memory store
-│   ├── test_chunker.py        # chunk size bound, overlap, determinism
+│   ├── test_chunker*.py       # chunk size bound (also with the real tokenizer)
+│   ├── test_worker_store.py   # whole pages stored, duplicates skipped
 │   ├── test_retrieval.py      # Reciprocal Rank Fusion, hybrid strategy
-│   └── test_metrics.py        # citation markers and citation accuracy
+│   ├── test_metrics.py        # citation markers and citation accuracy
+│   └── integration/           # migrations + store against real pgvector
 │
-├── Makefile                   # make check / make format
-└── .github/workflows/ci.yml   # lint + unit tests on every push and PR
+├── docs/adr/                  # architecture decision records
+├── Makefile                   # make check / make test-integration / make format
+└── .github/workflows/ci.yml   # lint, unit and integration tests on every push and PR
 ```
 
 ### What the most important files do
@@ -259,7 +263,7 @@ deep-research-agent/
 | Language         | Python 3.11+, `asyncio`                             |
 | LLM (agent+judge)| `qwen2.5:7b` via **Ollama** (local, free)           |
 | LLM (alternative)| Gemini 2.5 Flash (cloud) — supported via `--provider gemini` |
-| Embeddings       | `all-MiniLM-L6-v2` (sentence-transformers, local, 384-dim) |
+| Embeddings       | `BAAI/bge-small-en-v1.5` (sentence-transformers, local, 384-dim, 512-token window) |
 | Reranker         | `bge-reranker-base` cross-encoder (local)           |
 | Vector store     | **pgvector** on Postgres                            |
 | Web tools        | Tavily, Wikipedia API, arXiv API, httpx + BeautifulSoup, Jina Reader |
@@ -320,12 +324,19 @@ streamlit run app/streamlit_app.py
 ### Development
 
 ```bash
-make check     # ruff lint + format check + unit tests (what CI runs)
-make format    # fix formatting and auto-fixable lint findings
+make check             # ruff lint + format check + unit tests (what CI runs)
+make test-integration  # tests against real Postgres + pgvector (docker compose up -d first)
+make format            # fix formatting and auto-fixable lint findings
 ```
 
-Unit tests run offline in under a second: the LLM, embedder and database are
+Unit tests run offline in about a second: the LLM, embedder and database are
 replaced by fakes in `tests/fakes.py`, and network access is blocked.
+Integration tests run the migrations and the memory store against a real
+pgvector database. They create and drop their own throwaway databases, so your
+data is never touched. CI runs both on every push and pull request.
+
+The schema changes only through numbered migrations in `src/memory/migrations/`,
+applied automatically at startup. Design decisions are recorded in `docs/adr/`.
 
 ---
 

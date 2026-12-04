@@ -52,6 +52,7 @@ class Orchestrator:
 
     async def setup(self):
         await self.store.init_schema()
+        await self.store.check_embedding_model(self.embedder.model_name)
 
     @trace("orchestrator.run")
     async def run(self, query: str) -> RunResult:
