@@ -6,14 +6,12 @@ Owns the connection pool and all SQL. Exposes:
   - upsert_document(...)          write a scraped doc + its chunks (with embeddings)
   - dense_search(vec, k)          vector cosine nearest neighbours  -> the 'dense' arm
   - keyword_search(query, k)      full-text ranking (~BM25)         -> the 'sparse' arm
-  - cache_get / cache_set         repeated-subquestion cache
 
 We register pgvector's asyncpg codec so we can pass/receive Python lists directly.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 import asyncpg
@@ -134,27 +132,6 @@ class MemoryStore:
             Retrieved(r["id"], r["content"], r["source_url"], r["source_title"], float(r["score"]))
             for r in rows
         ]
-
-    # ---- cache ----
-    async def cache_get(self, key: str):
-        if not settings.enable_cache:
-            return None
-        pool = await self.connect()
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT payload FROM query_cache WHERE cache_key = $1", key)
-        return json.loads(row["payload"]) if row else None
-
-    async def cache_set(self, key: str, payload: dict):
-        if not settings.enable_cache:
-            return
-        pool = await self.connect()
-        async with pool.acquire() as conn:
-            await conn.execute(
-                """INSERT INTO query_cache (cache_key, payload) VALUES ($1, $2)
-                   ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload""",
-                key,
-                json.dumps(payload),
-            )
 
     async def count_chunks(self) -> int:
         pool = await self.connect()
