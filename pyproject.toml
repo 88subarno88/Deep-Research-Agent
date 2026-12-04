@@ -48,6 +48,7 @@ select = ["E", "F", "I", "B", "UP"]
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 # No test may touch the network: real LLM, search and scrape calls are faked.
 # Unix sockets stay allowed because asyncio's event loop uses them internally.
 addopts = "--disable-socket --allow-unix-socket"
