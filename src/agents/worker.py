@@ -12,6 +12,7 @@ Flow (a corrective-RAG loop):
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from src.models.llm import LLMClient
 from src.observability import CostTracker, trace
 from src.tools.scrape import scrape_url
 from src.tools.search import arxiv_search, tavily_search, wikipedia_search
+
+log = logging.getLogger(__name__)
 
 _GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader.txt").read_text()
 
@@ -130,9 +133,20 @@ class Worker:
         except Exception:  # noqa: BLE001 - bonus source; never block on it
             pass
 
-        # Chunk + embed + write everything back to memory.
+        await self._store_documents(docs)
+
+    async def _store_documents(self, docs: list[tuple[str, str, str]]):
+        """Chunk, embed and write each (url, title, text) page to memory."""
         for url, title, text in docs:
-            text = text.replace("\x00", "")[:5000]
+            text = text.replace("\x00", "")  # Postgres TEXT can't hold NUL
+            if len(text) > settings.max_page_chars:
+                log.warning(
+                    "page %s has %d characters; keeping the first %d",
+                    url,
+                    len(text),
+                    settings.max_page_chars,
+                )
+                text = text[: settings.max_page_chars]
             if not text.strip():
                 continue
             chunks = chunk_text(

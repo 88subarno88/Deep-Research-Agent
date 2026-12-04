@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # RAG knobs
     chunk_size_tokens: int = 500
     chunk_overlap_tokens: int = 50
+    # Whole pages are chunked; this only guards against pathological pages
+    # (a 200k-character page is ~75 chunks).
+    max_page_chars: int = 200_000
     retrieval_k: int = 5
     overfetch_k: int = 20
     rrf_k: int = 60
