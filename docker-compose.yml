@@ -1,15 +1,17 @@
 # One command to stand up the memory plane:  docker compose up -d
 # Brings up Postgres with the pgvector extension preinstalled.
+#
+# The host port defaults to 5433 so it doesn't clash with a local Postgres on
+# 5432. Override it with DRA_DB_PORT and keep DATABASE_URL in .env in step.
 services:
   db:
     image: pgvector/pgvector:pg16
-    container_name: dra_postgres
     environment:
       POSTGRES_USER: research
       POSTGRES_PASSWORD: research
       POSTGRES_DB: research
     ports:
-      - "5432:5432"
+      - "${DRA_DB_PORT:-5433}:5432"
     volumes:
       - dra_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,8 +19,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-
-
 
 volumes:
   dra_pgdata:
