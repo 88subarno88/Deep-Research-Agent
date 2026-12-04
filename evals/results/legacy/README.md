@@ -20,6 +20,11 @@ harness found problems that bias or invalidate them.
 - **The synthesizer probably saw a cut-off context.** Ollama's context window
   was never set (default 4,096 tokens), while the synthesizer prompt can reach
   about 15k tokens.
+- **Most answers cite nothing.** 124 of the 148 non-empty answers (84%)
+  contain no citation marker at all, although the synthesizer is told to cite
+  every claim (`dense_only` 45/50, `hybrid` 35/48, `rerank` 44/50). This fits
+  the cut-off context above: the model may never have seen the numbered
+  source list or the citation rules.
 - **Half of each chunk was never embedded.** Chunks were ~500 tokens, but
   `all-MiniLM-L6-v2` reads at most 256.
 - **Only the first 5,000 characters of each page were used.**

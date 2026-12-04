@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [v2-deep-research]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      # Unit tests never load the embedding or reranker models, so install the
+      # locked versions of everything except the ML stack (torch and its CUDA
+      # libraries, several GB). Jobs that need the models are added separately.
+      - name: Install locked dependencies without the ML stack
+        run: |
+          uv export --frozen --no-hashes --group dev --no-emit-project \
+            --prune sentence-transformers -o "$RUNNER_TEMP/requirements-ci.txt"
+          uv venv
+          uv pip install -r "$RUNNER_TEMP/requirements-ci.txt"
+
+      - name: Lint and unit tests
+        run: make check RUN="uv run --no-sync"

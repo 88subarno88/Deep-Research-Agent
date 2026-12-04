@@ -1,8 +1,12 @@
 from __future__ import annotations
+
+import logging
 import re
-import json
 from urllib.parse import urlparse
+
 from src.models.llm import LLMClient
+
+logger = logging.getLogger(__name__)
 
 _FAITHFULNESS_SYS = (
     "You are a strict factual-consistency evaluator for a RAG system. You are "
@@ -66,7 +70,7 @@ async def faithfulness(answer: str, context: str, judge: LLMClient) -> tuple[flo
         unsupported_claims = result.get("unsupported_claims", [])
         return (score, unsupported_claims)
     except Exception as e:
-        print(f"Faithfulness parsing error: {e}")
+        logger.warning("Faithfulness judge failed: %s", e)
         return (0.0, [])
 
 
@@ -84,11 +88,26 @@ async def answer_relevance(question: str, answer: str, judge: LLMClient) -> floa
         score = float(result.get("score", 0.0))
         return score
     except Exception as e:
-        print(f"answer_relevance error: {e}")
+        logger.warning("Relevance judge failed: %s", e)
         return 0.0
 
 
+_MARKER = re.compile(r"\[(\d+(?:\s*[,;\-–]\s*\d+)*)\]")
+_MAX_RANGE = 50  # a range like [1-9999] is a typo, not 9,999 citations
+
+
 def extract_cited_markers(report_text: str) -> list[int]:
-    # Extract numerical citation markers like [1], [2]; dedup and sort.
-    matches = re.findall(r"\[(\d+)\]", report_text)
-    return sorted(list(set(int(match) for match in matches)))
+    """Source numbers cited in the text, sorted and deduplicated.
+
+    Handles single markers [1], grouped markers [1, 2] / [1; 2], and
+    ranges [2-4] / [2–4].
+    """
+    cited: set[int] = set()
+    for group in _MARKER.findall(report_text or ""):
+        for part in re.split(r"\s*[,;]\s*", group):
+            bounds = [int(n) for n in re.split(r"\s*[-–]\s*", part)]
+            if len(bounds) == 2 and 0 <= bounds[1] - bounds[0] <= _MAX_RANGE:
+                cited.update(range(bounds[0], bounds[1] + 1))
+            else:
+                cited.update(bounds)
+    return sorted(cited)

@@ -10,6 +10,7 @@ then word boundaries, and approximates token count as ~0.75 * word_count
 (good enough for sizing; swap in tiktoken if you want exactness). Kept fully
 deterministic so tests/test_chunker.py can assert on it.
 """
+
 from __future__ import annotations
 
 import re
@@ -55,8 +56,13 @@ def chunk_text(
     overlap: int | None = None,
     metadata: dict | None = None,
 ) -> list[Chunk]:
-    chunk_size = chunk_size or settings.chunk_size_tokens
-    overlap = overlap or settings.chunk_overlap_tokens
+    # `is None`, not `or`: 0 is a valid overlap and must not become the default.
+    chunk_size = settings.chunk_size_tokens if chunk_size is None else chunk_size
+    overlap = settings.chunk_overlap_tokens if overlap is None else overlap
+    if chunk_size <= 0:
+        raise ValueError(f"chunk_size must be positive, got {chunk_size}")
+    if not 0 <= overlap < chunk_size:
+        raise ValueError(f"overlap must be in [0, chunk_size), got {overlap}")
     metadata = metadata or {}
 
     text = re.sub(r"[ \t]+", " ", text or "").strip()
@@ -77,35 +83,35 @@ def chunk_text(
             else:
                 units.extend(_split_words(sent, chunk_size))
 
+    def tokens(parts: list[str]) -> int:
+        # Measure the joined text: summing per-unit estimates drifts from the
+        # estimate of the whole because each one is rounded separately.
+        return _approx_tokens(" ".join(parts))
+
     chunks: list[Chunk] = []
     current: list[str] = []
-    current_tokens = 0
 
     def flush():
-        nonlocal current, current_tokens
-        if not current:
-            return
         joined = " ".join(current).strip()
         chunks.append(
             Chunk(content=joined, token_count=_approx_tokens(joined), metadata=dict(metadata))
         )
 
     for unit in units:
-        ut = _approx_tokens(unit)
-        if current_tokens + ut > chunk_size and current:
+        if current and tokens(current + [unit]) > chunk_size:
             flush()
-            # Build overlap tail from the end of the previous chunk.
-            tail, tail_tokens = [], 0
+            # Carry trailing units of the finished chunk into the next one: as
+            # many as fit within `overlap` AND still leave room for this unit,
+            # so the overlap can never push a chunk past chunk_size.
+            tail: list[str] = []
             for u in reversed(current):
-                t = _approx_tokens(u)
-                if tail_tokens + t > overlap:
+                candidate = [u] + tail
+                if tokens(candidate) > overlap or tokens(candidate + [unit]) > chunk_size:
                     break
-                tail.insert(0, u)
-                tail_tokens += t
+                tail = candidate
             current = tail
-            current_tokens = tail_tokens
         current.append(unit)
-        current_tokens += ut
 
-    flush()
+    if current:
+        flush()
     return chunks

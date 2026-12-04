@@ -4,6 +4,7 @@ Central configuration.
 Everything tunable lives here so experiments are reproducible. Reads from a .env
 file but every field has a default so the app still imports without one.
 """
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,16 +13,16 @@ class Settings(BaseSettings):
 
     # API keys (set in .env)
     gemini_api_key: str = ""
-    gemini_api_keys: str = ""   # comma-separated extras for rotation
+    gemini_api_keys: str = ""  # comma-separated extras for rotation
     tavily_api_key: str = ""
 
     # Database (matches the docker-compose Postgres+pgvector service, host port 5433)
     database_url: str = "postgresql://research:research@localhost:5433/research"
 
     # Model registry
-    primary_provider: str = "gemini"          # "gemini" | "ollama"
+    primary_provider: str = "gemini"  # "gemini" | "ollama"
     gemini_model: str = "gemini-2.5-flash"
-    ollama_model: str = "qwen2.5:7b"          # fits RTX 4050 6GB, good at JSON
+    ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
 
     # Local embedding model (384 dims -> matches schema.sql vector(384))
@@ -48,6 +49,9 @@ class Settings(BaseSettings):
     # Cost & latency budget
     max_tokens_per_query: int = 120_000
     enable_cache: bool = True
+
+    # DEBUG | INFO | WARNING | ERROR
+    log_level: str = "INFO"
 
     # Observability (optional; no-ops if blank)
     langfuse_public_key: str = ""

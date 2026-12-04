@@ -5,6 +5,7 @@ Tavily returns clean results and, with include_raw=True, the extracted page
 content server-side (avoids scraping/403s). Wikipedia and arXiv are reliable,
 never-blocked grounding sources well suited to technical/ML questions.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +13,10 @@ from dataclasses import dataclass
 import httpx
 
 from src.config import settings
+
+# Wikimedia asks API clients to identify themselves with a way to reach the
+# operator: https://meta.wikimedia.org/wiki/User-Agent_policy
+_USER_AGENT = "DeepResearchAgent/0.1 (+https://github.com/88subarno88/Deep-Research-Agent)"
 
 
 @dataclass
@@ -52,12 +57,17 @@ async def tavily_search(
 
 async def wikipedia_search(query: str, timeout: float = 15.0) -> SearchResult | None:
     """Top Wikipedia page's plain-text extract. Free, no key, not blocked."""
-    headers = {"User-Agent": "DeepResearchAgent/1.0 (educational project; contact: student@example.com)"}
+    headers = {"User-Agent": _USER_AGENT}
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
         s = await client.get(
             "https://en.wikipedia.org/w/api.php",
-            params={"action": "query", "list": "search", "srsearch": query,
-                    "format": "json", "srlimit": 1},
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": query,
+                "format": "json",
+                "srlimit": 1,
+            },
         )
         s.raise_for_status()
         hits = s.json().get("query", {}).get("search", [])
@@ -67,8 +77,14 @@ async def wikipedia_search(query: str, timeout: float = 15.0) -> SearchResult | 
 
         e = await client.get(
             "https://en.wikipedia.org/w/api.php",
-            params={"action": "query", "prop": "extracts", "explaintext": 1,
-                    "titles": title, "format": "json", "redirects": 1},
+            params={
+                "action": "query",
+                "prop": "extracts",
+                "explaintext": 1,
+                "titles": title,
+                "format": "json",
+                "redirects": 1,
+            },
         )
         e.raise_for_status()
         pages = e.json().get("query", {}).get("pages", {})
@@ -80,7 +96,10 @@ async def wikipedia_search(query: str, timeout: float = 15.0) -> SearchResult | 
     url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
     return SearchResult(url=url, title=title, snippet=text[:500], raw_content=text)
 
-async def arxiv_search(query: str, max_results: int = 2, timeout: float = 20.0) -> list[SearchResult]:
+
+async def arxiv_search(
+    query: str, max_results: int = 2, timeout: float = 20.0
+) -> list[SearchResult]:
     """Top arXiv papers (title + abstract). Free, no key, not blocked. Primary
     sources for ML/retrieval topics."""
     import xml.etree.ElementTree as ET
@@ -106,6 +125,9 @@ async def arxiv_search(query: str, max_results: int = 2, timeout: float = 20.0) 
         url = (entry.findtext("a:id", default="", namespaces=ns) or "").strip()
         if not summary:
             continue
-        out.append(SearchResult(url=url, title=title, snippet=summary[:500],
-                                raw_content=f"{title}\n\n{summary}"))
+        out.append(
+            SearchResult(
+                url=url, title=title, snippet=summary[:500], raw_content=f"{title}\n\n{summary}"
+            )
+        )
     return out

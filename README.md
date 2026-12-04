@@ -1,5 +1,7 @@
 # Deep Research Agent with Memory & Evals
 
+[![CI](https://github.com/88subarno88/Deep-Research-Agent/actions/workflows/ci.yml/badge.svg?branch=v2-deep-research)](https://github.com/88subarno88/Deep-Research-Agent/actions/workflows/ci.yml)
+
 A multi-agent research engine. You give it a question; it breaks the question
 into smaller sub-questions, decides what it already knows versus what it needs to
 look up, searches the web in parallel, remembers what it learns, writes a single
@@ -222,8 +224,14 @@ deep-research-agent/
 ├── app/
 │   └── streamlit_app.py       # simple UI to watch the agent + see eval results
 │
-└── tests/
-    └── test_chunker.py        # unit tests for the deterministic chunker
+├── tests/
+│   ├── fakes.py               # offline stand-ins: LLM, embedder, memory store
+│   ├── test_chunker.py        # chunk size bound, overlap, determinism
+│   ├── test_retrieval.py      # Reciprocal Rank Fusion, hybrid strategy
+│   └── test_metrics.py        # citation markers and citation accuracy
+│
+├── Makefile                   # make check / make format
+└── .github/workflows/ci.yml   # lint + unit tests on every push and PR
 ```
 
 ### What the most important files do
@@ -308,6 +316,16 @@ python -m evals.run_eval --strategy rerank     --provider ollama --out v4_rerank
 ```bash
 streamlit run app/streamlit_app.py
 ```
+
+### Development
+
+```bash
+make check     # ruff lint + format check + unit tests (what CI runs)
+make format    # fix formatting and auto-fixable lint findings
+```
+
+Unit tests run offline in under a second: the LLM, embedder and database are
+replaced by fakes in `tests/fakes.py`, and network access is blocked.
 
 ---
 

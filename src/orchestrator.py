@@ -9,17 +9,18 @@ whole run shares one CostTracker so you get per-query token/$ totals.
 The `retrieval_strategy` argument is what makes this benchmarkable: run the
 exact same pipeline with "dense_only", "hybrid", "rerank" and compare scores.
 """
+
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from src.agents.planner import Plan, plan_query
 from src.agents.synthesizer import Report, synthesize
 from src.agents.worker import Worker, WorkerResult
-from src.config import settings
 from src.memory.retrieval import Retriever
-from src.memory.store import MemoryStore, store as default_store
+from src.memory.store import MemoryStore
+from src.memory.store import store as default_store
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
 from src.observability import BudgetExceeded, CostTracker, trace
@@ -59,34 +60,32 @@ class Orchestrator:
             plan = await plan_query(query, self.llm, cost)
             worker_results = await self._run_workers(plan, cost)
             report = await synthesize(query, worker_results, self.llm, cost)
-            return RunResult(query, plan, worker_results, report,
-                             cost.summary(), self.strategy)
+            return RunResult(query, plan, worker_results, report, cost.summary(), self.strategy)
         except BudgetExceeded as exc:
             return RunResult(
-                query, Plan(subquestions=[]), [],
+                query,
+                Plan(subquestions=[]),
+                [],
                 Report(text=f"Stopped: {exc}", sources=[]),
-                cost.summary(), self.strategy, error=str(exc),
+                cost.summary(),
+                self.strategy,
+                error=str(exc),
             )
 
     async def _run_workers(self, plan: Plan, cost: CostTracker) -> list[WorkerResult]:
-        worker = Worker(
-            self.store, self.retriever, self.embedder, self.llm, cost, self.strategy
-        )
+        worker = Worker(self.store, self.retriever, self.embedder, self.llm, cost, self.strategy)
         results: dict[str, WorkerResult] = {}
         by_id = {sq.id: sq for sq in plan.subquestions}
         pending = set(by_id)
 
         # Topological waves: each pass runs every sub-question whose deps are done.
         while pending:
-            ready = [
-                sid for sid in pending
-                if all(dep in results for dep in by_id[sid].depends_on)
-            ]
+            ready = [sid for sid in pending if all(dep in results for dep in by_id[sid].depends_on)]
             if not ready:  # dependency cycle safety valve -> run the rest flat
                 ready = list(pending)
             coros = [worker.run(by_id[sid].question) for sid in ready]
             done = await asyncio.gather(*coros)
-            for sid, res in zip(ready, done):
+            for sid, res in zip(ready, done, strict=True):
                 results[sid] = res
                 pending.discard(sid)
 
@@ -97,7 +96,14 @@ async def _demo():
     """`python -m src.orchestrator "your question"` for a quick end-to-end test."""
     import sys
 
-    query = sys.argv[1] if len(sys.argv) > 1 else "What is Reciprocal Rank Fusion and why is it used in hybrid search?"
+    from src.logging_setup import configure_logging
+
+    configure_logging()
+    query = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else "What is Reciprocal Rank Fusion and why is it used in hybrid search?"
+    )
     orch = Orchestrator(retrieval_strategy="rerank")
     await orch.setup()
     result = await orch.run(query)

@@ -1,14 +1,20 @@
 from __future__ import annotations
+
 import argparse
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from statistics import mean
+
 from evals.metrics import answer_relevance, citation_accuracy, faithfulness
 from src.config import settings
+from src.logging_setup import configure_logging
 from src.models.llm import LLMClient
 from src.orchestrator import Orchestrator
+
+logger = logging.getLogger(__name__)
 
 _DATASET = Path(__file__).parent / "dataset.jsonl"
 _RESULTS_DIR = Path(__file__).parent / "results"
@@ -16,7 +22,7 @@ _RESULTS_DIR = Path(__file__).parent / "results"
 
 def _load_dataset() -> list[dict]:
     dataset = []
-    with open(_DATASET, "r") as f:
+    with open(_DATASET) as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("//"):
@@ -32,7 +38,11 @@ def _flatten_context(worker_results) -> str:
     for res in worker_results:
         chunks = res.get("chunks", []) if isinstance(res, dict) else getattr(res, "chunks", [])
         for chunk in chunks:
-            content = chunk.get("content", "") if isinstance(chunk, dict) else getattr(chunk, "content", str(chunk))
+            content = (
+                chunk.get("content", "")
+                if isinstance(chunk, dict)
+                else getattr(chunk, "content", str(chunk))
+            )
             contexts.append(content)
     return "\n\n".join(contexts)
 
@@ -42,7 +52,7 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
     dataset = _load_dataset()
     # dataset = dataset[:5]   # TEMP: test slice — uncomment to run only 5 questions
-    print(f"Loaded {len(dataset)} questions from dataset.")
+    logger.info("Loaded %d questions", len(dataset))
 
     orch = Orchestrator(provider=provider, retrieval_strategy=strategy)
     if hasattr(orch, "setup"):
@@ -55,7 +65,7 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
     async def _eval_one(idx: int, row: dict) -> dict:
         async with sem:
-            print(f"[{idx + 1}/{len(dataset)}] Evaluating: {row['question']}")
+            logger.info("[%d/%d] %s", idx + 1, len(dataset), row["question"])
             start_time = time.time()
             try:
                 res = await orch.run(row["question"])
@@ -65,7 +75,7 @@ async def run_eval(strategy: str, provider: str, out_name: str):
                 cost_usd = res.cost.get("cost_usd", 0.0)
                 total_tokens = res.cost.get("total_tokens", 0)
             except Exception as e:
-                print(f"  Agent crashed on question: {e}")
+                logger.exception("Agent crashed on question %d: %s", idx + 1, e)
                 answer, sources, context, cost_usd, total_tokens = "", [], "", 0.0, 0
 
             latency = time.time() - start_time
@@ -75,7 +85,14 @@ async def run_eval(strategy: str, provider: str, out_name: str):
             rel_score = await answer_relevance(row["question"], answer, judge)
             hallucination_rate = 1.0 - faith_score if answer else 1.0
 
-            print(f"  ↳ Scores - Rel: {rel_score:.2f} | Faith: {faith_score:.2f} | Citations: {cit_acc:.2f}")
+            logger.info(
+                "[%d/%d] relevance %.2f | faithfulness %.2f | citations %.2f",
+                idx + 1,
+                len(dataset),
+                rel_score,
+                faith_score,
+                cit_acc,
+            )
 
             return {
                 "question": row["question"],
@@ -101,10 +118,16 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
     if results:
         agg = {
-            "mean_citation_accuracy": round(mean(r["metrics"]["citation_accuracy"] for r in results), 3),
+            "mean_citation_accuracy": round(
+                mean(r["metrics"]["citation_accuracy"] for r in results), 3
+            ),
             "mean_faithfulness": round(mean(r["metrics"]["faithfulness"] for r in results), 3),
-            "mean_answer_relevance": round(mean(r["metrics"]["answer_relevance"] for r in results), 3),
-            "mean_hallucination_rate": round(mean(r["metrics"]["hallucination_rate"] for r in results), 3),
+            "mean_answer_relevance": round(
+                mean(r["metrics"]["answer_relevance"] for r in results), 3
+            ),
+            "mean_hallucination_rate": round(
+                mean(r["metrics"]["hallucination_rate"] for r in results), 3
+            ),
             "mean_latency_sec": round(mean(r["performance"]["latency_sec"] for r in results), 2),
             "total_cost_usd": round(sum(r["performance"]["cost_usd"] for r in results), 4),
         }
@@ -132,10 +155,13 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--strategy", default="baseline", choices=["baseline", "dense_only", "hybrid", "rerank"])
+    ap.add_argument(
+        "--strategy", default="baseline", choices=["baseline", "dense_only", "hybrid", "rerank"]
+    )
     ap.add_argument("--provider", default="gemini", choices=["gemini", "ollama"])
     ap.add_argument("--out", default="v1_baseline.json")
     args = ap.parse_args()
+    configure_logging()
     asyncio.run(run_eval(args.strategy, args.provider, args.out))
 
 
