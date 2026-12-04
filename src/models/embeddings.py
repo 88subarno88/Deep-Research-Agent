@@ -6,6 +6,7 @@ normalize embeddings so cosine similarity == dot product, which keeps the
 pgvector query simple. Embedding is CPU-bound, so we offload to a thread to stay
 async-friendly inside the orchestrator.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,9 +31,7 @@ class EmbeddingClient:
         self.dim = self._model.get_sentence_embedding_dimension()
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        vecs = self._model.encode(
-            texts, normalize_embeddings=True, show_progress_bar=False
-        )
+        vecs = self._model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
         return [v.tolist() for v in vecs]
 
     def embed_one(self, text: str) -> list[float]:

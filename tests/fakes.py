@@ -4,6 +4,7 @@ Offline stand-ins for the LLM, the embedder and the memory store.
 Unit tests use these instead of Ollama/Gemini, sentence-transformers and
 Postgres, so they run in milliseconds with no network, GPU or database.
 """
+
 from __future__ import annotations
 
 import hashlib

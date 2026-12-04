@@ -7,6 +7,7 @@ Observability and cost accounting.
 Langfuse is optional: without keys, @trace only logs step timings, and
 CostTracker still reports token and cost totals.
 """
+
 from __future__ import annotations
 
 import functools
@@ -64,8 +65,7 @@ class CostTracker:
         self.llm_calls += 1
         if self.total_tokens > settings.max_tokens_per_query:
             raise BudgetExceeded(
-                f"token budget {settings.max_tokens_per_query} exceeded "
-                f"({self.total_tokens})"
+                f"token budget {settings.max_tokens_per_query} exceeded ({self.total_tokens})"
             )
 
     def record_tool(self, name: str):

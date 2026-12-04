@@ -1,4 +1,5 @@
 """Tests for the deterministic recursive chunker."""
+
 from __future__ import annotations
 
 import random
@@ -49,7 +50,10 @@ def test_overlap_repeats_the_end_of_the_previous_chunk():
     assert len(chunks) > 2
     for prev, nxt in zip(chunks, chunks[1:], strict=False):
         last_sentence_of_prev = prev.content.split(". ")[-1]
-        assert nxt.content.startswith(last_sentence_of_prev.rstrip(".")), (prev.content, nxt.content)
+        assert nxt.content.startswith(last_sentence_of_prev.rstrip(".")), (
+            prev.content,
+            nxt.content,
+        )
 
 
 def test_zero_overlap_means_no_repeated_text():
@@ -72,7 +76,9 @@ def test_output_is_deterministic():
     text = _paragraphs(15, seed=42)
     first = chunk_text(text, chunk_size=60, overlap=20)
     second = chunk_text(text, chunk_size=60, overlap=20)
-    assert [(c.content, c.token_count) for c in first] == [(c.content, c.token_count) for c in second]
+    assert [(c.content, c.token_count) for c in first] == [
+        (c.content, c.token_count) for c in second
+    ]
 
 
 def test_each_chunk_gets_its_own_copy_of_metadata():

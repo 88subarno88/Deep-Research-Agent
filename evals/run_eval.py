@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 import argparse
 import asyncio
 import json
@@ -6,6 +7,7 @@ import logging
 import time
 from pathlib import Path
 from statistics import mean
+
 from evals.metrics import answer_relevance, citation_accuracy, faithfulness
 from src.config import settings
 from src.logging_setup import configure_logging
@@ -20,7 +22,7 @@ _RESULTS_DIR = Path(__file__).parent / "results"
 
 def _load_dataset() -> list[dict]:
     dataset = []
-    with open(_DATASET, "r") as f:
+    with open(_DATASET) as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("//"):
@@ -36,7 +38,11 @@ def _flatten_context(worker_results) -> str:
     for res in worker_results:
         chunks = res.get("chunks", []) if isinstance(res, dict) else getattr(res, "chunks", [])
         for chunk in chunks:
-            content = chunk.get("content", "") if isinstance(chunk, dict) else getattr(chunk, "content", str(chunk))
+            content = (
+                chunk.get("content", "")
+                if isinstance(chunk, dict)
+                else getattr(chunk, "content", str(chunk))
+            )
             contexts.append(content)
     return "\n\n".join(contexts)
 
@@ -81,7 +87,11 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
             logger.info(
                 "[%d/%d] relevance %.2f | faithfulness %.2f | citations %.2f",
-                idx + 1, len(dataset), rel_score, faith_score, cit_acc,
+                idx + 1,
+                len(dataset),
+                rel_score,
+                faith_score,
+                cit_acc,
             )
 
             return {
@@ -108,10 +118,16 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
     if results:
         agg = {
-            "mean_citation_accuracy": round(mean(r["metrics"]["citation_accuracy"] for r in results), 3),
+            "mean_citation_accuracy": round(
+                mean(r["metrics"]["citation_accuracy"] for r in results), 3
+            ),
             "mean_faithfulness": round(mean(r["metrics"]["faithfulness"] for r in results), 3),
-            "mean_answer_relevance": round(mean(r["metrics"]["answer_relevance"] for r in results), 3),
-            "mean_hallucination_rate": round(mean(r["metrics"]["hallucination_rate"] for r in results), 3),
+            "mean_answer_relevance": round(
+                mean(r["metrics"]["answer_relevance"] for r in results), 3
+            ),
+            "mean_hallucination_rate": round(
+                mean(r["metrics"]["hallucination_rate"] for r in results), 3
+            ),
             "mean_latency_sec": round(mean(r["performance"]["latency_sec"] for r in results), 2),
             "total_cost_usd": round(sum(r["performance"]["cost_usd"] for r in results), 4),
         }
@@ -139,7 +155,9 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--strategy", default="baseline", choices=["baseline", "dense_only", "hybrid", "rerank"])
+    ap.add_argument(
+        "--strategy", default="baseline", choices=["baseline", "dense_only", "hybrid", "rerank"]
+    )
     ap.add_argument("--provider", default="gemini", choices=["gemini", "ollama"])
     ap.add_argument("--out", default="v1_baseline.json")
     args = ap.parse_args()

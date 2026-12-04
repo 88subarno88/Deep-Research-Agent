@@ -9,6 +9,7 @@ Flow (a corrective-RAG loop):
   3. Grade the context; if weak, rewrite the query and retry (bounded).
   4. Return top chunks + sources for the synthesizer.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
 from src.observability import CostTracker, trace
 from src.tools.scrape import scrape_url
-from src.tools.search import tavily_search, wikipedia_search, arxiv_search
+from src.tools.search import arxiv_search, tavily_search, wikipedia_search
 
 _GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader.txt").read_text()
 
@@ -92,16 +93,16 @@ class Worker:
         self.cost.record_tool("tavily_search")
         results = await tavily_search(query, max_results=5, include_raw=True)
 
-        docs: list[tuple[str, str, str]] = []          # (url, title, text)
-        to_scrape: list[tuple[str, str]] = []          # (url, title) needing a scrape
+        docs: list[tuple[str, str, str]] = []  # (url, title, text)
+        to_scrape: list[tuple[str, str]] = []  # (url, title) needing a scrape
 
         for r in results:
             if not r.url:
                 continue
             if r.raw_content and r.raw_content.strip():
-                docs.append((r.url, r.title, r.raw_content))   # Tavily already has it
+                docs.append((r.url, r.title, r.raw_content))  # Tavily already has it
             else:
-                to_scrape.append((r.url, r.title))             # fall back to scraping
+                to_scrape.append((r.url, r.title))  # fall back to scraping
 
         # Scrape only the ones Tavily didn't return content for.
         if to_scrape:
@@ -139,14 +140,17 @@ class Worker:
                 continue
             embeddings = await self.embedder.embed_async([c.content for c in chunks])
             await self.store.upsert_document(
-                url=url, title=title, content=text,
-                chunks=chunks, embeddings=embeddings,
+                url=url,
+                title=title,
+                content=text,
+                chunks=chunks,
+                embeddings=embeddings,
             )
 
     async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> dict:
         if not chunks:
             return {"sufficient": False, "rewritten_query": sub_question}
-        context = "\n\n".join(f"[{i+1}] {c.content[:600]}" for i, c in enumerate(chunks))
+        context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
         prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         try:
             data = await self.llm.generate_json(prompt, system=_GRADER_PROMPT)

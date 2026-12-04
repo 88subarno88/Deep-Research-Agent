@@ -1,4 +1,5 @@
 """Shared pytest fixtures. Network access is blocked for every test (see pyproject.toml)."""
+
 from __future__ import annotations
 
 import pytest

@@ -1,4 +1,5 @@
 """Tests for Reciprocal Rank Fusion and the retrieval strategies that use it."""
+
 from __future__ import annotations
 
 import pytest

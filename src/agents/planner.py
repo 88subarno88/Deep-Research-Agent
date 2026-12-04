@@ -6,6 +6,7 @@ parallel while still respecting "B needs A first". Output is validated into
 pydantic models so a malformed LLM response fails loudly instead of silently
 corrupting the run.
 """
+
 from __future__ import annotations
 
 from pathlib import Path

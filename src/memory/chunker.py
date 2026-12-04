@@ -10,6 +10,7 @@ then word boundaries, and approximates token count as ~0.75 * word_count
 (good enough for sizing; swap in tiktoken if you want exactness). Kept fully
 deterministic so tests/test_chunker.py can assert on it.
 """
+
 from __future__ import annotations
 
 import re

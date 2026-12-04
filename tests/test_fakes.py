@@ -1,4 +1,5 @@
 """The fakes are only useful if they behave like the real components; check that they do."""
+
 from __future__ import annotations
 
 import socket

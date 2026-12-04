@@ -15,6 +15,7 @@ Why each matters:
     relevance, but too slow to run over the whole corpus, so we only rerank the
     over-fetched shortlist. Bi-encoder for recall, cross-encoder for precision.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -89,6 +90,6 @@ class Retriever:
             return candidates
         pairs = [(query, c.content) for c in candidates]
         scores = await asyncio.to_thread(model.predict, pairs)
-        for c, s in zip(candidates, scores):
+        for c, s in zip(candidates, scores, strict=True):
             c.score = float(s)
         return sorted(candidates, key=lambda c: c.score, reverse=True)

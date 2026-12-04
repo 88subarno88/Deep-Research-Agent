@@ -5,6 +5,7 @@ Raw httpx against each provider's REST API. Gemini rotates across multiple API
 keys on 429 and backs off when all are limited. Ollama runs a local model.
 Returns a uniform LLMResponse with token counts.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -44,7 +45,7 @@ async def _gemini_post(url: str, body: dict, timeout: float, max_rounds: int = 5
                     continue
                 r.raise_for_status()
                 return r.json()
-            await asyncio.sleep(2 ** round_)
+            await asyncio.sleep(2**round_)
         r = await client.post(url, headers={"x-goog-api-key": next(_key_cycle)}, json=body)
         r.raise_for_status()
         return r.json()

@@ -10,6 +10,7 @@ Owns the connection pool and all SQL. Exposes:
 
 We register pgvector's asyncpg codec so we can pass/receive Python lists directly.
 """
+
 from __future__ import annotations
 
 import json
@@ -69,7 +70,7 @@ class MemoryStore:
         url: str,
         title: str | None,
         content: str,
-        chunks: list,           # list[Chunk]
+        chunks: list,  # list[Chunk]
         embeddings: list[list[float]],
     ) -> int:
         pool = await self.connect()
@@ -79,15 +80,17 @@ class MemoryStore:
                     """INSERT INTO sources (url, title) VALUES ($1, $2)
                        ON CONFLICT (url) DO UPDATE SET title = EXCLUDED.title
                        RETURNING id""",
-                    url, title,
+                    url,
+                    title,
                 )
                 doc_id = await conn.fetchval(
                     "INSERT INTO documents (source_id, content) VALUES ($1, $2) RETURNING id",
-                    source_id, content,
+                    source_id,
+                    content,
                 )
                 rows = [
                     (doc_id, url, title, c.content, emb, c.token_count)
-                    for c, emb in zip(chunks, embeddings)
+                    for c, emb in zip(chunks, embeddings, strict=True)
                 ]
                 await conn.executemany(
                     """INSERT INTO chunks
@@ -107,7 +110,8 @@ class MemoryStore:
                    FROM chunks
                    ORDER BY embedding <=> $1
                    LIMIT $2""",
-                query_embedding, k,
+                query_embedding,
+                k,
             )
         return [
             Retrieved(r["id"], r["content"], r["source_url"], r["source_title"], float(r["score"]))
@@ -124,7 +128,8 @@ class MemoryStore:
                    WHERE content_tsv @@ websearch_to_tsquery('english', $1)
                    ORDER BY score DESC
                    LIMIT $2""",
-                query, k,
+                query,
+                k,
             )
         return [
             Retrieved(r["id"], r["content"], r["source_url"], r["source_title"], float(r["score"]))
@@ -148,7 +153,8 @@ class MemoryStore:
             await conn.execute(
                 """INSERT INTO query_cache (cache_key, payload) VALUES ($1, $2)
                    ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload""",
-                key, json.dumps(payload),
+                key,
+                json.dumps(payload),
             )
 
     async def count_chunks(self) -> int:
