@@ -209,7 +209,8 @@ deep-research-agent/
 │   │   ├── chunker.py         # splits text into overlapping chunks
 │   │   ├── store.py           # pgvector: save chunks, vector + keyword search
 │   │   ├── retrieval.py       # the 3 strategies: dense / hybrid / rerank
-│   │   └── schema.sql         # database tables (sources, documents, chunks)
+│   │   ├── migrate.py         # applies the numbered SQL migrations at startup
+│   │   └── migrations/        # 001_init.sql, ...: tables (sources, documents, chunks)
 │   │
 │   ├── tools/
 │   │   ├── search.py          # Tavily + Wikipedia + arXiv

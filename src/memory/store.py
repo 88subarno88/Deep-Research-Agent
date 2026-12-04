@@ -2,7 +2,7 @@
 Memory store (pgvector on Postgres).
 
 Owns the connection pool and all SQL. Exposes:
-  - init_schema()                 run schema.sql once at startup
+  - init_schema()                 apply pending migrations (see migrate.py) at startup
   - upsert_document(...)          write a scraped doc + its chunks (with embeddings)
   - dense_search(vec, k)          vector cosine nearest neighbours  -> the 'dense' arm
   - keyword_search(query, k)      full-text ranking (~BM25)         -> the 'sparse' arm
@@ -15,14 +15,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 import asyncpg
 from pgvector.asyncpg import register_vector
 
 from src.config import settings
-
-_SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+from src.memory.migrate import apply_migrations
 
 
 @dataclass
@@ -59,10 +57,11 @@ class MemoryStore:
             await self._pool.close()
             self._pool = None
 
-    async def init_schema(self):
+    async def init_schema(self) -> list[int]:
+        """Bring the database up to the latest schema; return the versions applied."""
         pool = await self.connect()
         async with pool.acquire() as conn:
-            await conn.execute(_SCHEMA_PATH.read_text())
+            return await apply_migrations(conn)
 
     # ---- writes ----
     async def upsert_document(

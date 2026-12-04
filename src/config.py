@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
 
-    # Local embedding model (384 dims -> matches schema.sql vector(384))
+    # Local embedding model (384 dims -> matches vector(384) in migrations/001_init.sql)
     embedding_model: str = "all-MiniLM-L6-v2"
     embedding_dim: int = 384
 
