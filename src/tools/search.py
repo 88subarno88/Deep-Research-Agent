@@ -13,6 +13,10 @@ import httpx
 
 from src.config import settings
 
+# Wikimedia asks API clients to identify themselves with a way to reach the
+# operator: https://meta.wikimedia.org/wiki/User-Agent_policy
+_USER_AGENT = "DeepResearchAgent/0.1 (+https://github.com/88subarno88/Deep-Research-Agent)"
+
 
 @dataclass
 class SearchResult:
@@ -52,7 +56,7 @@ async def tavily_search(
 
 async def wikipedia_search(query: str, timeout: float = 15.0) -> SearchResult | None:
     """Top Wikipedia page's plain-text extract. Free, no key, not blocked."""
-    headers = {"User-Agent": "DeepResearchAgent/1.0 (educational project; contact: student@example.com)"}
+    headers = {"User-Agent": _USER_AGENT}
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
         s = await client.get(
             "https://en.wikipedia.org/w/api.php",
