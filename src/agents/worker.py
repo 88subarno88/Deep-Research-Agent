@@ -19,7 +19,7 @@ from pathlib import Path
 from src.config import settings
 from src.memory.chunker import chunk_text
 from src.memory.retrieval import Retriever
-from src.memory.store import MemoryStore, Retrieved
+from src.memory.store import MemoryStore, Retrieved, content_hash
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
 from src.observability import CostTracker, trace
@@ -92,7 +92,11 @@ class Worker:
         return result
 
     async def _fetch_and_store(self, query: str):
-        """Gather page texts, preferring sources that don't need scraping."""
+        """Gather page texts, preferring sources that don't need scraping.
+
+        URLs stored within the last REFETCH_AFTER_DAYS are skipped: they're
+        already in memory, and re-reading them would only cost time.
+        """
         self.cost.record_tool("tavily_search")
         results = await tavily_search(query, max_results=5, include_raw=True)
 
@@ -106,14 +110,6 @@ class Worker:
                 docs.append((r.url, r.title, r.raw_content))  # Tavily already has it
             else:
                 to_scrape.append((r.url, r.title))  # fall back to scraping
-
-        # Scrape only the ones Tavily didn't return content for.
-        if to_scrape:
-            self.cost.record_tool("scrape")
-            for url, title in to_scrape:
-                page = await scrape_url(url)
-                if page and page.text.strip():
-                    docs.append((page.url, page.title or title, page.text))
 
         # Wikipedia: reliable, never blocked.
         try:
@@ -133,11 +129,38 @@ class Worker:
         except Exception:  # noqa: BLE001 - bonus source; never block on it
             pass
 
+        fresh = await self.store.fresh_urls(
+            [url for url, _, _ in docs] + [url for url, _ in to_scrape],
+            settings.refetch_after_days,
+        )
+        if fresh:
+            log.debug("skipping %d recently fetched URLs", len(fresh))
+        docs = [d for d in docs if d[0] not in fresh]
+        to_scrape = [t for t in to_scrape if t[0] not in fresh]
+
+        # Scrape only the ones Tavily didn't return content for.
+        if to_scrape:
+            self.cost.record_tool("scrape")
+            for url, title in to_scrape:
+                page = await scrape_url(url)
+                if page and page.text.strip():
+                    docs.append((page.url, page.title or title, page.text))
+
         await self._store_documents(docs)
 
     async def _store_documents(self, docs: list[tuple[str, str, str]]):
-        """Chunk, embed and write each (url, title, text) page to memory."""
+        """Chunk, embed and write each (url, title, text) page to memory.
+
+        A page whose stored copy has the same content hash isn't chunked or
+        embedded again. When two sources return the same URL in one batch
+        (Tavily and the Wikipedia API, say), the first copy wins; otherwise
+        the two texts would keep replacing each other.
+        """
+        seen: set[str] = set()
         for url, title, text in docs:
+            if url in seen:
+                continue
+            seen.add(url)
             text = text.replace("\x00", "")  # Postgres TEXT can't hold NUL
             if len(text) > settings.max_page_chars:
                 log.warning(
@@ -149,6 +172,9 @@ class Worker:
                 text = text[: settings.max_page_chars]
             if not text.strip():
                 continue
+            if await self.store.document_hash(url) == content_hash(text):
+                await self.store.touch_source(url)
+                continue
             chunks = chunk_text(
                 text,
                 count_tokens=self.embedder.count_tokens,
@@ -157,13 +183,14 @@ class Worker:
             if not chunks:
                 continue
             embeddings = await self.embedder.embed_async([c.content for c in chunks])
-            await self.store.upsert_document(
+            status = await self.store.upsert_document(
                 url=url,
                 title=title,
                 content=text,
                 chunks=chunks,
                 embeddings=embeddings,
             )
+            log.debug("%s %s (%d chunks)", status, url, len(chunks))
 
     async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> dict:
         if not chunks:

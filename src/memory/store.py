@@ -4,7 +4,9 @@ Memory store (pgvector on Postgres).
 Owns the connection pool and all SQL. Exposes:
   - init_schema()                 apply pending migrations (see migrate.py) at startup
   - check_embedding_model(name)   refuse to mix vectors from two embedding models
-  - upsert_document(...)          write a scraped doc + its chunks (with embeddings)
+  - upsert_document(...)          store a page as its source's one document:
+                                  skip it if unchanged, replace it if changed
+  - document_hash / fresh_urls    let the worker skip unchanged or recent pages
   - dense_search(vec, k)          vector cosine nearest neighbours  -> the 'dense' arm
   - keyword_search(query, k)      full-text ranking (~BM25)         -> the 'sparse' arm
 
@@ -13,6 +15,7 @@ We register pgvector's asyncpg codec so we can pass/receive Python lists directl
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 import asyncpg
@@ -20,6 +23,11 @@ from pgvector.asyncpg import register_vector
 
 from src.config import settings
 from src.memory.migrate import apply_migrations
+
+
+def content_hash(text: str) -> str:
+    """SHA-256 of the UTF-8 text, in hex. Migration 004 computes the same in SQL."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class EmbeddingModelMismatch(RuntimeError):
@@ -106,21 +114,42 @@ class MemoryStore:
         content: str,
         chunks: list,  # list[Chunk]
         embeddings: list[list[float]],
-    ) -> int:
+    ) -> str:
+        """Store a page as the one document of its source.
+
+        Returns "inserted" for a new source, "unchanged" if the stored copy has
+        the same content (nothing is written but the fetch time), or "replaced"
+        if the content changed (the old document and its chunks are deleted).
+
+        Upserting the source row locks it, so two workers storing the same URL
+        at once take turns, and the second sees the first one's document.
+        """
+        digest = content_hash(content)
         pool = await self.connect()
         async with pool.acquire() as conn:
             async with conn.transaction():
                 source_id = await conn.fetchval(
                     """INSERT INTO sources (url, title) VALUES ($1, $2)
-                       ON CONFLICT (url) DO UPDATE SET title = EXCLUDED.title
+                       ON CONFLICT (url)
+                       DO UPDATE SET title = EXCLUDED.title, fetched_at = now()
                        RETURNING id""",
                     url,
                     title,
                 )
+                old = await conn.fetchrow(
+                    "SELECT id, content_hash FROM documents WHERE source_id = $1", source_id
+                )
+                if old is not None and old["content_hash"] == digest:
+                    return "unchanged"
+                if old is not None:
+                    await conn.execute("DELETE FROM documents WHERE id = $1", old["id"])
+
                 doc_id = await conn.fetchval(
-                    "INSERT INTO documents (source_id, content) VALUES ($1, $2) RETURNING id",
+                    """INSERT INTO documents (source_id, content, content_hash)
+                       VALUES ($1, $2, $3) RETURNING id""",
                     source_id,
                     content,
+                    digest,
                 )
                 rows = [
                     (doc_id, url, title, c.content, emb, c.token_count)
@@ -132,7 +161,40 @@ class MemoryStore:
                        VALUES ($1, $2, $3, $4, $5, $6)""",
                     rows,
                 )
-        return doc_id
+        return "inserted" if old is None else "replaced"
+
+    async def touch_source(self, url: str) -> None:
+        """Mark a source as just fetched, after finding its content unchanged."""
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE sources SET fetched_at = now() WHERE url = $1", url)
+
+    async def document_hash(self, url: str) -> str | None:
+        """Content hash of the stored copy of `url`, or None if there isn't one."""
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            return await conn.fetchval(
+                """SELECT d.content_hash FROM documents d
+                   JOIN sources s ON s.id = d.source_id
+                   WHERE s.url = $1""",
+                url,
+            )
+
+    async def fresh_urls(self, urls: list[str], max_age_days: float) -> set[str]:
+        """The URLs among `urls` that are stored and were fetched within max_age_days."""
+        if not urls:
+            return set()
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT s.url FROM sources s
+                   JOIN documents d ON d.source_id = s.id
+                   WHERE s.url = ANY($1::text[])
+                     AND s.fetched_at > now() - $2 * interval '1 day'""",
+                list(urls),
+                float(max_age_days),
+            )
+        return {r["url"] for r in rows}
 
     # ---- reads ----
     async def dense_search(self, query_embedding: list[float], k: int) -> list[Retrieved]:

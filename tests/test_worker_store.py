@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
+from src.agents import worker as worker_module
 from src.agents.worker import Worker
 from src.config import settings
 from src.memory.retrieval import Retriever
 from src.observability import CostTracker
+from src.tools.scrape import ScrapedPage
+from src.tools.search import SearchResult
 from tests.fakes import FakeLLM, subword_tokens
 
 
@@ -63,3 +68,112 @@ async def test_nul_characters_are_removed(worker, fake_store):
 async def test_blank_pages_are_skipped(worker, fake_store):
     await worker._store_documents([("https://a.example", "A", " \n\x00 ")])
     assert fake_store.documents == []
+
+
+# ---- duplicates and refetching ----
+
+
+async def test_storing_the_same_page_twice_changes_nothing(worker, fake_store, fake_embedder):
+    # Regression: every fetch inserted another copy of the page's chunks.
+    page = _long_page(40)
+    await worker._store_documents([("https://a.example", "A", page)])
+    chunks_before = list(fake_store.chunks)
+    embedded_before = len(fake_embedder.embedded)
+
+    await worker._store_documents([("https://a.example", "A", page)])
+
+    assert fake_store.chunks == chunks_before
+    assert len(fake_store.documents) == 1
+    assert len(fake_embedder.embedded) == embedded_before  # not embedded again
+
+
+async def test_a_changed_page_replaces_the_old_copy(worker, fake_store):
+    await worker._store_documents([("https://a.example", "A", "Old text about llamas.")])
+    await worker._store_documents([("https://a.example", "A", "New text about alpacas.")])
+
+    assert [d["content"] for d in fake_store.documents] == ["New text about alpacas."]
+    assert [c["content"] for c in fake_store.chunks] == ["New text about alpacas."]
+
+
+async def test_the_first_copy_of_a_url_in_a_batch_wins(worker, fake_store):
+    await worker._store_documents(
+        [("https://w.example", "W", "From Tavily."), ("https://w.example", "W", "From the API.")]
+    )
+    assert [d["content"] for d in fake_store.documents] == ["From Tavily."]
+
+
+async def test_an_unchanged_page_counts_as_freshly_fetched(worker, fake_store):
+    long_ago = datetime(2020, 1, 1, tzinfo=UTC)
+    fake_store.now = lambda: long_ago
+    await worker._store_documents([("https://a.example", "A", "Same text.")])
+    fake_store.now = lambda: datetime.now(UTC)
+
+    await worker._store_documents([("https://a.example", "A", "Same text.")])
+    assert fake_store.sources["https://a.example"]["fetched_at"] > long_ago
+
+
+class FakeTools:
+    """Stands in for the search and scrape functions the worker imports."""
+
+    def __init__(self, tavily_results):
+        self.tavily_results = tavily_results
+        self.scraped: list[str] = []
+
+    async def tavily_search(self, query, max_results, include_raw):
+        return self.tavily_results
+
+    async def wikipedia_search(self, query):
+        return None
+
+    async def arxiv_search(self, query, max_results):
+        return []
+
+    async def scrape_url(self, url):
+        self.scraped.append(url)
+        return ScrapedPage(url=url, title="Scraped", text=f"Scraped text of {url}.")
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    fake = FakeTools(
+        [
+            SearchResult("https://old.example", "Old", "", raw_content="Updated old page."),
+            SearchResult("https://new.example", "New", "", raw_content="A new page."),
+            SearchResult("https://scrape-old.example", "SO", "", raw_content=None),
+            SearchResult("https://scrape-new.example", "SN", "", raw_content=None),
+        ]
+    )
+    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+        monkeypatch.setattr(worker_module, name, getattr(fake, name))
+    return fake
+
+
+async def test_recently_fetched_urls_are_skipped(worker, fake_store, tools):
+    await worker._store_documents(
+        [
+            ("https://old.example", "Old", "Original old page."),
+            ("https://scrape-old.example", "SO", "Original scraped page."),
+        ]
+    )
+
+    await worker._fetch_and_store("query")
+
+    assert tools.scraped == ["https://scrape-new.example"]
+    contents = {d["url"]: d["content"] for d in fake_store.documents}
+    assert contents["https://old.example"] == "Original old page."  # not re-read
+    assert contents["https://new.example"] == "A new page."
+    assert contents["https://scrape-new.example"] == "Scraped text of https://scrape-new.example."
+
+
+async def test_urls_older_than_the_refetch_window_are_read_again(
+    worker, fake_store, tools, monkeypatch
+):
+    monkeypatch.setattr(settings, "refetch_after_days", 7)
+    fake_store.now = lambda: datetime.now(UTC) - timedelta(days=8)
+    await worker._store_documents([("https://old.example", "Old", "Original old page.")])
+    fake_store.now = lambda: datetime.now(UTC)
+
+    await worker._fetch_and_store("query")
+
+    contents = {d["url"]: d["content"] for d in fake_store.documents}
+    assert contents["https://old.example"] == "Updated old page."

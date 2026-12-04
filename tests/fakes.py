@@ -12,9 +12,10 @@ import json
 import math
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from itertools import count
 
-from src.memory.store import EmbeddingModelMismatch, Retrieved
+from src.memory.store import EmbeddingModelMismatch, Retrieved, content_hash
 from src.models.llm import LLMResponse
 
 
@@ -73,11 +74,13 @@ class FakeEmbedder:
         self.dim = dim
         self.model_name = "fake-embedder"
         self.max_tokens = 512
+        self.embedded: list[str] = []  # every passage embedded, in order
 
     def count_tokens(self, text: str) -> int:
         return subword_tokens(text)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        self.embedded.extend(texts)
         return [self._vector(t) for t in texts]
 
     def embed_query(self, text: str) -> list[float]:
@@ -99,20 +102,26 @@ class FakeEmbedder:
 
 
 class FakeStore:
-    """In-memory MemoryStore with the same read/write methods.
+    """In-memory MemoryStore with the same read/write methods and semantics.
 
-    dense_search ranks by cosine similarity; keyword_search ranks by how many
-    query words a chunk contains (a crude stand-in for Postgres full-text).
+    Like the real store, a source has at most one document: storing unchanged
+    content is a no-op and changed content replaces the old document and its
+    chunks. dense_search ranks by cosine similarity; keyword_search ranks by
+    how many query words a chunk contains (a crude stand-in for full-text).
+    `now` can be replaced to test fetch-age logic.
     """
 
     def __init__(self):
+        self.sources: dict[str, dict] = {}  # url -> {"title", "fetched_at"}
         self.chunks: list[dict] = []
         self.documents: list[dict] = []
         self.embedding_model: str | None = None
+        self.now = lambda: datetime.now(UTC)
         self._ids = count(1)
+        self._doc_ids = count(1)
 
     async def init_schema(self):
-        return None
+        return []
 
     async def close(self):
         return None
@@ -122,9 +131,20 @@ class FakeStore:
             raise EmbeddingModelMismatch(self.embedding_model, model_name)
         self.embedding_model = model_name
 
-    async def upsert_document(self, url, title, content, chunks, embeddings) -> int:
-        doc_id = len(self.documents) + 1
-        self.documents.append({"id": doc_id, "url": url, "title": title, "content": content})
+    async def upsert_document(self, url, title, content, chunks, embeddings) -> str:
+        self.sources[url] = {"title": title, "fetched_at": self.now()}
+        digest = content_hash(content)
+        old = next((d for d in self.documents if d["url"] == url), None)
+        if old is not None and old["content_hash"] == digest:
+            return "unchanged"
+        if old is not None:
+            self.documents.remove(old)
+            self.chunks = [c for c in self.chunks if c["document_id"] != old["id"]]
+
+        doc_id = next(self._doc_ids)
+        self.documents.append(
+            {"id": doc_id, "url": url, "title": title, "content": content, "content_hash": digest}
+        )
         for chunk, emb in zip(chunks, embeddings, strict=True):
             self.chunks.append(
                 {
@@ -136,7 +156,19 @@ class FakeStore:
                     "embedding": emb,
                 }
             )
-        return doc_id
+        return "inserted" if old is None else "replaced"
+
+    async def touch_source(self, url: str) -> None:
+        if url in self.sources:
+            self.sources[url]["fetched_at"] = self.now()
+
+    async def document_hash(self, url: str) -> str | None:
+        return next((d["content_hash"] for d in self.documents if d["url"] == url), None)
+
+    async def fresh_urls(self, urls: list[str], max_age_days: float) -> set[str]:
+        cutoff = self.now() - timedelta(days=max_age_days)
+        stored = {d["url"] for d in self.documents}
+        return {u for u in urls if u in stored and self.sources[u]["fetched_at"] > cutoff}
 
     async def dense_search(self, query_embedding: list[float], k: int) -> list[Retrieved]:
         scored = [
