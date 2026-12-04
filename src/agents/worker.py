@@ -135,7 +135,11 @@ class Worker:
             text = text.replace("\x00", "")[:5000]
             if not text.strip():
                 continue
-            chunks = chunk_text(text, metadata={"url": url, "title": title})
+            chunks = chunk_text(
+                text,
+                count_tokens=self.embedder.count_tokens,
+                metadata={"url": url, "title": title},
+            )
             if not chunks:
                 continue
             embeddings = await self.embedder.embed_async([c.content for c in chunks])

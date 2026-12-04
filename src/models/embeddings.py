@@ -11,8 +11,9 @@ passages get no prefix.
 
 The model reads at most `max_seq_length` tokens and silently drops the rest,
 so the client refuses to start if a chunk could be longer than that (see
-check_chunk_size). all-MiniLM-L6-v2, the previous default, read only 256 of
-each 500-token chunk.
+check_chunk_size), and the chunker measures chunks with this model's own
+tokenizer (count_tokens). all-MiniLM-L6-v2, the previous default, read only
+256 of each 500-token chunk.
 """
 
 from __future__ import annotations
@@ -30,6 +31,16 @@ def _load_model(model_name: str):
     from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(model_name)
+
+
+def _token_counter(hf_tokenizer):
+    """An independent `tokenizers.Tokenizer` with truncation and padding off."""
+    from tokenizers import Tokenizer
+
+    counter = Tokenizer.from_str(hf_tokenizer.backend_tokenizer.to_str())
+    counter.no_truncation()
+    counter.no_padding()
+    return counter
 
 
 def check_chunk_size(chunk_size: int, max_tokens: int, model_name: str) -> None:
@@ -57,12 +68,21 @@ class EmbeddingClient:
             self._model.max_seq_length - self._model.tokenizer.num_special_tokens_to_add()
         )
 
+        # A private copy of the tokenizer for counting. The model's own copy has
+        # truncation switched on by encode(), after which it would report at
+        # most 512 tokens for any text and every chunk would look small enough.
+        self._counter = _token_counter(self._model.tokenizer)
+
         if self.dim != settings.embedding_dim:
             raise ValueError(
                 f"{self.model_name} makes {self.dim}-dim vectors but EMBEDDING_DIM is "
                 f"{settings.embedding_dim}, the size of the vector column"
             )
         check_chunk_size(settings.chunk_size_tokens, self.max_tokens, self.model_name)
+
+    def count_tokens(self, text: str) -> int:
+        """Tokens the model sees for `text`, excluding special tokens."""
+        return len(self._counter.encode(text, add_special_tokens=False).ids)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         """Embed passages (chunks); no prefix."""

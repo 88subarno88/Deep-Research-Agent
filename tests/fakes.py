@@ -74,6 +74,9 @@ class FakeEmbedder:
         self.model_name = "fake-embedder"
         self.max_tokens = 512
 
+    def count_tokens(self, text: str) -> int:
+        return subword_tokens(text)
+
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._vector(t) for t in texts]
 
@@ -152,6 +155,13 @@ class FakeStore:
 
     async def count_chunks(self) -> int:
         return len(self.chunks)
+
+
+def subword_tokens(text: str) -> int:
+    """A stand-in tokenizer count: every 1-4 letter/digit run and every
+    punctuation mark is a token, so long words cost several tokens, as they do
+    in WordPiece or BPE. Deliberately not proportional to the word count."""
+    return len(re.findall(r"[^\W_]{1,4}|[^\w\s]|_", text))
 
 
 def _words(text: str) -> list[str]:

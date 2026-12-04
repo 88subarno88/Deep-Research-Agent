@@ -38,6 +38,24 @@ class _Vec(list):
         return list(self)
 
 
+class StubCounter:
+    """Looks like a tokenizers.Tokenizer: one token per word."""
+
+    def encode(self, text, add_special_tokens):
+        assert not add_special_tokens
+        return _Encoding(text.split())
+
+
+class _Encoding:
+    def __init__(self, ids):
+        self.ids = ids
+
+
+@pytest.fixture(autouse=True)
+def stub_counter(monkeypatch):
+    monkeypatch.setattr(embeddings, "_token_counter", lambda tokenizer: StubCounter())
+
+
 @pytest.fixture
 def stub_model(monkeypatch):
     model = StubModel()
@@ -83,6 +101,10 @@ async def test_queries_get_the_prefix_and_passages_do_not(stub_model):
     await client.embed_query_async("what is rrf")
     await client.embed_async(["a passage"])
     assert stub_model.encoded == ["Q: what is rrf", "a passage"]
+
+
+def test_count_tokens_uses_the_private_counter(stub_model):
+    assert EmbeddingClient("m").count_tokens("three short words") == 3
 
 
 def test_empty_prefix_is_respected(stub_model):
