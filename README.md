@@ -227,12 +227,15 @@ deep-research-agent/
 │
 ├── tests/
 │   ├── fakes.py               # offline stand-ins: LLM, embedder, memory store
-│   ├── test_chunker.py        # chunk size bound, overlap, determinism
+│   ├── test_chunker*.py       # chunk size bound (also with the real tokenizer)
+│   ├── test_worker_store.py   # whole pages stored, duplicates skipped
 │   ├── test_retrieval.py      # Reciprocal Rank Fusion, hybrid strategy
-│   └── test_metrics.py        # citation markers and citation accuracy
+│   ├── test_metrics.py        # citation markers and citation accuracy
+│   └── integration/           # migrations + store against real pgvector
 │
-├── Makefile                   # make check / make format
-└── .github/workflows/ci.yml   # lint + unit tests on every push and PR
+├── docs/adr/                  # architecture decision records
+├── Makefile                   # make check / make test-integration / make format
+└── .github/workflows/ci.yml   # lint, unit and integration tests on every push and PR
 ```
 
 ### What the most important files do
@@ -321,12 +324,19 @@ streamlit run app/streamlit_app.py
 ### Development
 
 ```bash
-make check     # ruff lint + format check + unit tests (what CI runs)
-make format    # fix formatting and auto-fixable lint findings
+make check             # ruff lint + format check + unit tests (what CI runs)
+make test-integration  # tests against real Postgres + pgvector (docker compose up -d first)
+make format            # fix formatting and auto-fixable lint findings
 ```
 
-Unit tests run offline in under a second: the LLM, embedder and database are
+Unit tests run offline in about a second: the LLM, embedder and database are
 replaced by fakes in `tests/fakes.py`, and network access is blocked.
+Integration tests run the migrations and the memory store against a real
+pgvector database. They create and drop their own throwaway databases, so your
+data is never touched. CI runs both on every push and pull request.
+
+The schema changes only through numbered migrations in `src/memory/migrations/`,
+applied automatically at startup. Design decisions are recorded in `docs/adr/`.
 
 ---
 
