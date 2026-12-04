@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     max_tokens_per_query: int = 120_000
     enable_cache: bool = True
 
+    # DEBUG | INFO | WARNING | ERROR
+    log_level: str = "INFO"
+
     # Observability (optional; no-ops if blank)
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""

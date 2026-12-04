@@ -1,21 +1,22 @@
 """
-Observability & cost (Milestone 4).
+Observability and cost accounting.
 
-Two things every serious agent needs and few student projects have:
-  1. A trace of every step (what the planner decided, what each worker fetched).
-  2. Token + dollar accounting per query, with a budget you can trip.
+  1. A timing trace of every step (planner, each worker, synthesizer).
+  2. Token and dollar accounting per query, with a budget that stops the run.
 
-Langfuse is optional: if keys aren't set, @trace becomes a no-op and you still
-get local CostTracker numbers + console traces. That's the 'graceful
-degradation' the rubric rewards.
+Langfuse is optional: without keys, @trace only logs step timings, and
+CostTracker still reports token and cost totals.
 """
 from __future__ import annotations
 
 import functools
+import logging
 import time
 from dataclasses import dataclass, field
 
 from src.config import settings
+
+logger = logging.getLogger(__name__)
 
 # --- Optional Langfuse ---
 _langfuse = None
@@ -29,7 +30,7 @@ if settings.langfuse_public_key and settings.langfuse_secret_key:
             host=settings.langfuse_host,
         )
     except Exception as exc:  # noqa: BLE001
-        print(f"[obs] Langfuse disabled: {exc}")
+        logger.warning("Langfuse disabled: %s", exc)
 
 
 class BudgetExceeded(Exception):
@@ -100,7 +101,7 @@ def trace(name: str):
                 return result
             finally:
                 dt = (time.perf_counter() - t0) * 1000
-                print(f"[trace] {name}: {dt:.0f}ms")
+                logger.info("%s took %.0f ms", name, dt)
                 if span:
                     try:
                         span.end()

@@ -9,6 +9,7 @@ None so one bad URL never kills a research run.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 
 import httpx
@@ -28,6 +29,8 @@ _HEADERS = {
     "Sec-Fetch-Mode": "navigate",
     "Sec-Fetch-Site": "none",
 }
+logger = logging.getLogger(__name__)
+
 _NOISE_TAGS = ["script", "style", "nav", "footer", "header", "aside", "noscript", "form"]
 _NO_RETRY_STATUS = {401, 403, 404, 410, 451}
 
@@ -53,7 +56,7 @@ async def _jina_fetch(url: str, timeout: float = 25.0) -> ScrapedPage | None:
                 return None
             return ScrapedPage(url=url, title="", text=text)
     except Exception as exc:  # noqa: BLE001
-        print(f"[scrape] jina fallback failed {url}: {exc}")
+        logger.warning("Jina fallback failed for %s: %s", url, exc)
         return None
 
 
@@ -68,20 +71,20 @@ async def scrape_url(
             ) as client:
                 r = await client.get(url)
                 if r.status_code in _NO_RETRY_STATUS:
-                    print(f"[scrape] blocked ({r.status_code}) {url} -> trying jina")
+                    logger.info("Blocked (%s) at %s; trying Jina Reader", r.status_code, url)
                     return await _jina_fetch(url)
                 r.raise_for_status()
                 return _extract(url, r.text)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in _NO_RETRY_STATUS:
-                print(f"[scrape] blocked ({exc.response.status_code}) {url} -> trying jina")
+                logger.info("Blocked (%s) at %s; trying Jina Reader", exc.response.status_code, url)
                 return await _jina_fetch(url)
             last_exc = exc
             await asyncio.sleep(0.5 * (2 ** attempt))
         except Exception as exc:  # transient (timeout, connection reset, etc.)
             last_exc = exc
             await asyncio.sleep(0.5 * (2 ** attempt))
-    print(f"[scrape] giving up on direct fetch {url}: {last_exc} -> trying jina")
+    logger.info("Direct fetch of %s failed (%s); trying Jina Reader", url, last_exc)
     return await _jina_fetch(url)
 
 

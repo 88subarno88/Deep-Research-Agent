@@ -1,8 +1,12 @@
 from __future__ import annotations
-import re
+
 import json
+import logging
+import re
 from urllib.parse import urlparse
 from src.models.llm import LLMClient
+
+logger = logging.getLogger(__name__)
 
 _FAITHFULNESS_SYS = (
     "You are a strict factual-consistency evaluator for a RAG system. You are "
@@ -66,7 +70,7 @@ async def faithfulness(answer: str, context: str, judge: LLMClient) -> tuple[flo
         unsupported_claims = result.get("unsupported_claims", [])
         return (score, unsupported_claims)
     except Exception as e:
-        print(f"Faithfulness parsing error: {e}")
+        logger.warning("Faithfulness judge failed: %s", e)
         return (0.0, [])
 
 
@@ -84,7 +88,7 @@ async def answer_relevance(question: str, answer: str, judge: LLMClient) -> floa
         score = float(result.get("score", 0.0))
         return score
     except Exception as e:
-        print(f"answer_relevance error: {e}")
+        logger.warning("Relevance judge failed: %s", e)
         return 0.0
 
 

@@ -97,6 +97,9 @@ async def _demo():
     """`python -m src.orchestrator "your question"` for a quick end-to-end test."""
     import sys
 
+    from src.logging_setup import configure_logging
+
+    configure_logging()
     query = sys.argv[1] if len(sys.argv) > 1 else "What is Reciprocal Rank Fusion and why is it used in hybrid search?"
     orch = Orchestrator(retrieval_strategy="rerank")
     await orch.setup()

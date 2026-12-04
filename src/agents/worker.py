@@ -1,7 +1,7 @@
 """
 Worker agent: research ONE sub-question.
 
-Flow (corrective-RAG loop, Milestone 3):
+Flow (a corrective-RAG loop):
   1. Memory-first: retrieve from the store; if strong matches exist, skip the web.
   2. Else fetch -> chunk -> embed -> write back to memory, then retrieve.
      Fetch prefers Tavily's server-side content (raw_content), adds Wikipedia +

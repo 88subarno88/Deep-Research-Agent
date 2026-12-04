@@ -1,8 +1,7 @@
 """
 Synthesizer agent: worker contexts -> a single cited report.
 
-Grounding rule (the thing that crushes hallucination, and the thing your
-faithfulness metric measures): the model may state ONLY facts present in the
+Grounding rule (what the faithfulness metric measures): the model may state ONLY facts present in the
 provided context, and must cite each one. We assemble a numbered source list so
 citations are checkable against must_cite_sources in the eval set.
 """

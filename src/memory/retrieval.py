@@ -1,8 +1,8 @@
 """
-Retrieval strategies — this module is the heart of your benchmark table.
+Retrieval strategies compared in the benchmark.
 
-Three levels you can toggle to produce the v2/v3/v4 results:
-  - dense_only:  vector search alone (the naive baseline most peers stop at)
+Three levels, selected per run:
+  - dense_only:  vector search alone (the baseline)
   - hybrid:      dense + keyword fused with Reciprocal Rank Fusion (RRF)
   - rerank:      hybrid over-fetch, then a cross-encoder reranks the shortlist
 

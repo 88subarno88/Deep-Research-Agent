@@ -17,7 +17,10 @@ from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer,
                                 HRFlowable, ListFlowable, ListItem, Table,
                                 TableStyle)
 
+from src.logging_setup import configure_logging
 from src.orchestrator import Orchestrator
+
+configure_logging()
 
 ROOT = Path(__file__).parent.parent
 RESULTS_DIR = ROOT / "evals" / "results"
