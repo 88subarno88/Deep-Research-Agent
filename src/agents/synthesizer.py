@@ -25,12 +25,20 @@ class Report:
 
 
 def _build_context(worker_results) -> tuple[str, list[str]]:
-    """Flatten all worker chunks into a numbered context block + source list."""
+    """Flatten all worker chunks into a numbered context block + source list.
+
+    Sub-questions often retrieve the same chunk; each chunk goes in once, the
+    first time it appears, so repeats don't use up the context window.
+    """
     seen: dict[str, int] = {}
+    seen_chunks: set[int] = set()
     sources: list[str] = []
     blocks: list[str] = []
     for wr in worker_results:
         for c in wr.chunks:
+            if c.chunk_id in seen_chunks:
+                continue
+            seen_chunks.add(c.chunk_id)
             url = c.source_url or "unknown"
             if url not in seen:
                 seen[url] = len(sources) + 1
