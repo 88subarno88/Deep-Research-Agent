@@ -21,7 +21,14 @@ async def test_fake_llm_replays_script_and_records_calls():
     assert (second.text, third.text) == ("plain text", "plain text")
     assert [c["json_mode"] for c in llm.calls] == [True, False, False]
     assert llm.calls[0]["system"] == "grader"
-    assert second.input_tokens > 0 and second.provider == "fake"
+    assert second.input_tokens > 0 and second.provider == "ollama"
+
+
+async def test_fake_llm_raises_scripted_exceptions():
+    llm = FakeLLM(TimeoutError("slow"), "ok")
+    with pytest.raises(TimeoutError):
+        await llm.generate("first")
+    assert (await llm.generate("second")).text == "ok"
 
 
 async def test_fake_llm_reply_can_depend_on_prompt():

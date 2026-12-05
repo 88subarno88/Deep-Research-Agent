@@ -5,6 +5,7 @@ import re
 from urllib.parse import urlparse
 
 from src.models.llm import LLMClient
+from src.observability import CostTracker
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,9 @@ def citation_accuracy(report_sources: list[str], must_cite: list[str]) -> float:
     return len(intersection) / len(want)
 
 
-async def faithfulness(answer: str, context: str, judge: LLMClient) -> tuple[float, list[str]]:
+async def faithfulness(
+    answer: str, context: str, judge: LLMClient, cost: CostTracker | None = None
+) -> tuple[float, list[str]]:
     if not answer or not context:
         return (0.0, [])
     # Cap context so the prompt fits the judge's context window.
@@ -60,11 +63,11 @@ async def faithfulness(answer: str, context: str, judge: LLMClient) -> tuple[flo
     answer = answer[:3000]
     prompt = f"Context: {context}\n\nAnswer: {answer}"
     try:
-        # generate_json already returns a parsed dict.
         result = await judge.generate_json(
             prompt=prompt,
             system=_FAITHFULNESS_SYS,
             temperature=0.0,
+            cost=cost,
         )
         score = float(result.get("score", 0.0))
         unsupported_claims = result.get("unsupported_claims", [])
@@ -74,16 +77,18 @@ async def faithfulness(answer: str, context: str, judge: LLMClient) -> tuple[flo
         return (0.0, [])
 
 
-async def answer_relevance(question: str, answer: str, judge: LLMClient) -> float:
+async def answer_relevance(
+    question: str, answer: str, judge: LLMClient, cost: CostTracker | None = None
+) -> float:
     if not answer:
         return 0.0
     prompt = f"Question: {question}\n\nAnswer: {answer}"
     try:
-        # generate_json already returns a parsed dict.
         result = await judge.generate_json(
             prompt=prompt,
             system=_RELEVANCE_SYS,
             temperature=0.0,
+            cost=cost,
         )
         score = float(result.get("score", 0.0))
         return score

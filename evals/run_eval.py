@@ -12,7 +12,8 @@ from evals.metrics import answer_relevance, citation_accuracy, faithfulness
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.models.llm import LLMClient
-from src.orchestrator import Orchestrator
+from src.observability import CostTracker
+from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,16 @@ def _load_dataset() -> list[dict]:
                 continue
             dataset.append(json.loads(line))
     return dataset
+
+
+def _mean(values, digits: int = 3) -> float | None:
+    """Mean of the values that apply (not None), or None if none do."""
+    present = [v for v in values if v is not None]
+    return round(mean(present), digits) if present else None
+
+
+def _fmt(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
 
 
 def _flatten_context(worker_results) -> str:
@@ -58,8 +69,9 @@ async def run_eval(strategy: str, provider: str, out_name: str):
     if hasattr(orch, "setup"):
         await orch.setup()
 
-    # Fixed yardstick judge (always Gemini so scores stay comparable across runs).
+    # The judge is fixed to the local model so scores stay comparable across runs.
     judge = LLMClient(provider="ollama")
+    closed_book = strategy == "closed_book"
 
     sem = asyncio.Semaphore(settings.eval_concurrency)
 
@@ -80,18 +92,26 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
             latency = time.time() - start_time
 
-            cit_acc = citation_accuracy(sources, row.get("must_cite_sources", []))
-            faith_score, unsupported = await faithfulness(answer, context, judge)
-            rel_score = await answer_relevance(row["question"], answer, judge)
-            hallucination_rate = 1.0 - faith_score if answer else 1.0
+            # The judge's tokens are tracked apart from the agent's, with no budget.
+            judge_cost = CostTracker(max_tokens=None)
+            rel_score = await answer_relevance(row["question"], answer, judge, judge_cost)
+            if closed_book:
+                # No retrieved context and no sources: faithfulness and citations
+                # don't apply. (Correctness against the reference answer comes in S5.)
+                cit_acc = faith_score = hallucination_rate = None
+                unsupported = []
+            else:
+                cit_acc = citation_accuracy(sources, row.get("must_cite_sources", []))
+                faith_score, unsupported = await faithfulness(answer, context, judge, judge_cost)
+                hallucination_rate = 1.0 - faith_score if answer else 1.0
 
             logger.info(
-                "[%d/%d] relevance %.2f | faithfulness %.2f | citations %.2f",
+                "[%d/%d] relevance %.2f | faithfulness %s | citations %s",
                 idx + 1,
                 len(dataset),
                 rel_score,
-                faith_score,
-                cit_acc,
+                _fmt(faith_score),
+                _fmt(cit_acc),
             )
 
             return {
@@ -106,6 +126,8 @@ async def run_eval(strategy: str, provider: str, out_name: str):
                     "latency_sec": round(latency, 2),
                     "cost_usd": cost_usd,
                     "total_tokens": total_tokens,
+                    "judge_cost_usd": round(judge_cost.cost_usd, 6),
+                    "judge_tokens": judge_cost.total_tokens,
                 },
                 "outputs": {
                     "answer": answer,
@@ -118,18 +140,15 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
     if results:
         agg = {
-            "mean_citation_accuracy": round(
-                mean(r["metrics"]["citation_accuracy"] for r in results), 3
-            ),
-            "mean_faithfulness": round(mean(r["metrics"]["faithfulness"] for r in results), 3),
-            "mean_answer_relevance": round(
-                mean(r["metrics"]["answer_relevance"] for r in results), 3
-            ),
-            "mean_hallucination_rate": round(
-                mean(r["metrics"]["hallucination_rate"] for r in results), 3
-            ),
-            "mean_latency_sec": round(mean(r["performance"]["latency_sec"] for r in results), 2),
+            "mean_citation_accuracy": _mean(r["metrics"]["citation_accuracy"] for r in results),
+            "mean_faithfulness": _mean(r["metrics"]["faithfulness"] for r in results),
+            "mean_answer_relevance": _mean(r["metrics"]["answer_relevance"] for r in results),
+            "mean_hallucination_rate": _mean(r["metrics"]["hallucination_rate"] for r in results),
+            "mean_latency_sec": _mean((r["performance"]["latency_sec"] for r in results), 2),
             "total_cost_usd": round(sum(r["performance"]["cost_usd"] for r in results), 4),
+            "total_judge_cost_usd": round(
+                sum(r["performance"]["judge_cost_usd"] for r in results), 4
+            ),
         }
     else:
         agg = {}
@@ -155,14 +174,13 @@ async def run_eval(strategy: str, provider: str, out_name: str):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument(
-        "--strategy", default="baseline", choices=["baseline", "dense_only", "hybrid", "rerank"]
-    )
-    ap.add_argument("--provider", default="gemini", choices=["gemini", "ollama"])
-    ap.add_argument("--out", default="v1_baseline.json")
+    ap.add_argument("--strategy", default=DEFAULT_STRATEGY, choices=STRATEGIES)
+    ap.add_argument("--provider", default=settings.primary_provider, choices=["gemini", "ollama"])
+    ap.add_argument("--out", help="results file name (default: <strategy>_<provider>.json)")
     args = ap.parse_args()
     configure_logging()
-    asyncio.run(run_eval(args.strategy, args.provider, args.out))
+    out = args.out or f"{args.strategy}_{args.provider}.json"
+    asyncio.run(run_eval(args.strategy, args.provider, out))
 
 
 if __name__ == "__main__":

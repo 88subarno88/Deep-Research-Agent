@@ -2,15 +2,29 @@
 
 from __future__ import annotations
 
-from src.agents.synthesizer import _build_context, synthesize
+import pytest
+
+from src.agents.synthesizer import (
+    _PROMPT,
+    _build_prompt,
+    _unique_chunks,
+    fit_chunks,
+    synthesize,
+)
 from src.agents.worker import WorkerResult
+from src.config import settings
 from src.memory.store import Retrieved
+from src.models.llm import estimate_tokens
 from src.observability import CostTracker
 from tests.fakes import FakeLLM
 
 
-def _chunk(chunk_id: int, url: str, content: str) -> Retrieved:
-    return Retrieved(chunk_id, content, url, f"Title of {url}", score=1.0)
+def _chunk(chunk_id: int, url: str, content: str, score: float = 1.0) -> Retrieved:
+    return Retrieved(chunk_id, content, url, f"Title of {url}", score=score)
+
+
+def _build_context(results):
+    return _build_prompt("q", _unique_chunks(results))
 
 
 def test_a_chunk_retrieved_twice_appears_once():
@@ -55,3 +69,84 @@ async def test_prompt_lists_numbered_sources():
     assert "[1] https://a.example" in llm.calls[0]["prompt"]
     assert report.text == "Answer [1]."
     assert report.sources == ["https://a.example"]
+
+
+# ---- fitting the context window ----
+
+
+def _passage(i: int) -> str:
+    # About 500 tokens of text, like a real chunk.
+    return f"Passage {i}. " + "Retrieval systems rank documents by relevance. " * 40
+
+
+def _many_workers(n_workers=6, per_worker=5):
+    return [
+        WorkerResult(
+            f"q{w}",
+            [
+                _chunk(w * 10 + i, f"https://s{w}-{i}.example", _passage(w * 10 + i), score=i + w)
+                for i in range(per_worker)
+            ],
+        )
+        for w in range(n_workers)
+    ]
+
+
+@pytest.mark.parametrize("num_ctx", [4096, 8192, 12288])
+async def test_prompt_never_exceeds_the_context_window(num_ctx, monkeypatch):
+    monkeypatch.setattr(settings, "ollama_num_ctx", num_ctx)
+    llm = FakeLLM("Report [1].")  # provider "ollama": its window is num_ctx
+    report = await synthesize("What is retrieval?", _many_workers(), llm, CostTracker())
+
+    call = llm.calls[0]
+    used = estimate_tokens(call["system"]) + estimate_tokens(call["prompt"])
+    assert used + call["max_tokens"] <= num_ctx
+    assert call["max_tokens"] == settings.synth_max_output_tokens
+    assert report.dropped_chunks > 0
+    assert report.context_chunks + report.dropped_chunks == 30
+
+
+async def test_nothing_is_dropped_when_everything_fits(caplog):
+    llm = FakeLLM("Report [1].", provider="gemini", model="gemini-2.5-flash")
+    report = await synthesize("q", _many_workers(), llm, CostTracker())
+    assert (report.context_chunks, report.dropped_chunks) == (30, 0)
+    assert "dropped" not in caplog.text
+
+
+async def test_trimming_is_logged(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "ollama_num_ctx", 4096)
+    await synthesize("q", _many_workers(), FakeLLM("r"), CostTracker())
+    assert "to fit the 4096-token context window" in caplog.text
+
+
+def test_lowest_scores_are_dropped_first_and_order_is_kept():
+    chunks = [
+        _chunk(1, "https://a.example", _passage(1), score=0.9),
+        _chunk(2, "https://b.example", _passage(2), score=0.1),
+        _chunk(3, "https://c.example", _passage(3), score=0.5),
+        _chunk(4, "https://d.example", _passage(4), score=0.3),
+    ]
+    two_fit = estimate_tokens(_build_prompt("q", chunks[:2])[0]) + 10
+    kept, dropped = fit_chunks("q", chunks, two_fit)
+    assert [c.chunk_id for c in kept] == [1, 3]
+    assert dropped == 2
+
+
+async def test_source_numbers_follow_the_kept_chunks(monkeypatch):
+    monkeypatch.setattr(settings, "ollama_num_ctx", 4096)
+    llm = FakeLLM("r")
+    report = await synthesize("q", _many_workers(), llm, CostTracker())
+    assert len(report.sources) == report.context_chunks  # one chunk per source here
+    for i, url in enumerate(report.sources, start=1):
+        assert f"[{i}] {url}" in llm.calls[0]["prompt"]
+
+
+def test_the_system_prompt_leaves_room_for_context():
+    budget = settings.ollama_num_ctx - settings.synth_max_output_tokens - estimate_tokens(_PROMPT)
+    assert budget > 8 * 500, "the default window should hold at least 8 full chunks"
+
+
+def test_citation_rules_come_after_the_passages():
+    prompt, _ = _build_prompt("q", [_chunk(1, "https://a.example", "Passage text.")])
+    assert prompt.index("Passage text.") < prompt.index("at the end of EVERY sentence")
+    assert prompt.rstrip().endswith("say so.")

@@ -8,6 +8,8 @@ never-blocked grounding sources well suited to technical/ML questions.
 
 from __future__ import annotations
 
+import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 import httpx
@@ -97,30 +99,29 @@ async def wikipedia_search(query: str, timeout: float = 15.0) -> SearchResult | 
     return SearchResult(url=url, title=title, snippet=text[:500], raw_content=text)
 
 
-async def arxiv_search(
-    query: str, max_results: int = 2, timeout: float = 20.0
-) -> list[SearchResult]:
-    """Top arXiv papers (title + abstract). Free, no key, not blocked. Primary
-    sources for ML/retrieval topics."""
-    import xml.etree.ElementTree as ET
+# Question words and fillers that only add noise to a keyword search.
+_STOPWORDS = frozenset(
+    """a an and are as at be between by can compare compared do does for from how in is it
+    its of on or the their there these this to used using vs was what when where which
+    who why with""".split()
+)
+_MAX_KEYWORDS = 6  # ANDing more terms than this usually matches nothing
 
-    params = {
-        "search_query": f"all:{query}",
-        "start": 0,
-        "max_results": max_results,
-        "sortBy": "relevance",
-    }
-    # https + follow_redirects: arXiv 301-redirects http -> https.
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        r = await client.get("https://export.arxiv.org/api/query", params=params)
-        r.raise_for_status()
-        xml = r.text
 
+def keywords(query: str) -> list[str]:
+    """The query's distinctive words, in order: no question words or duplicates."""
+    words: list[str] = []
+    for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9\-]*", query):
+        if word.lower() not in _STOPWORDS and word.lower() not in (w.lower() for w in words):
+            words.append(word)
+    return words[:_MAX_KEYWORDS]
+
+
+def _parse_arxiv(xml: str) -> list[SearchResult]:
     ns = {"a": "http://www.w3.org/2005/Atom"}
-    root = ET.fromstring(xml)
     out: list[SearchResult] = []
-    for entry in root.findall("a:entry", ns):
-        title = (entry.findtext("a:title", default="", namespaces=ns) or "").strip()
+    for entry in ET.fromstring(xml).findall("a:entry", ns):
+        title = " ".join((entry.findtext("a:title", default="", namespaces=ns) or "").split())
         summary = (entry.findtext("a:summary", default="", namespaces=ns) or "").strip()
         url = (entry.findtext("a:id", default="", namespaces=ns) or "").strip()
         if not summary:
@@ -131,3 +132,42 @@ async def arxiv_search(
             )
         )
     return out
+
+
+async def arxiv_search(
+    query: str, max_results: int = 2, timeout: float = 20.0
+) -> list[SearchResult]:
+    """Top arXiv papers (title + abstract). Free, no key, not blocked. Primary
+    sources for ML/retrieval topics.
+
+    arXiv's search matches ANY word of a plain query, so a whole question
+    ("What is Reciprocal Rank Fusion?") returns papers about anything
+    "reciprocal". It's searched first with all the question's keywords
+    required (AND), then, if that finds too few, with the plain query.
+    """
+    terms = keywords(query)
+    queries = []
+    if terms:
+        queries.append(" AND ".join(f"all:{t}" for t in terms))
+    queries.append("all:" + (" ".join(terms) if terms else query))
+
+    results: list[SearchResult] = []
+    seen: set[str] = set()
+    # https + follow_redirects: arXiv 301-redirects http -> https.
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        for search_query in queries:
+            params = {
+                "search_query": search_query,
+                "start": 0,
+                "max_results": max_results,
+                "sortBy": "relevance",
+            }
+            r = await client.get("https://export.arxiv.org/api/query", params=params)
+            r.raise_for_status()
+            for paper in _parse_arxiv(r.text):
+                if paper.url not in seen and len(results) < max_results:
+                    seen.add(paper.url)
+                    results.append(paper)
+            if len(results) >= max_results:
+                break
+    return results

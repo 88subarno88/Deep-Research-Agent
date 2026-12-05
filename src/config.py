@@ -5,11 +5,17 @@ Everything tunable lives here so experiments are reproducible. Reads from a .env
 file but every field has a default so the app still imports without one.
 """
 
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # DRA_ENV_FILE picks another env file; set it empty to read none (the test
+    # suite does, so a local .env can't change test results).
+    model_config = SettingsConfigDict(
+        env_file=os.environ.get("DRA_ENV_FILE", ".env") or None, extra="ignore"
+    )
 
     # API keys (set in .env)
     gemini_api_key: str = ""
@@ -24,6 +30,14 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
+    # Context window sent with every Ollama call. Ollama's default (4096) silently
+    # drops the start of longer prompts. Measured on an RTX 4050 (6 GB) with
+    # qwen2.5:7b: 4096 runs fully on the GPU at ~41 tok/s; 12288 puts 16% of the
+    # model on the CPU (~17 tok/s); 16384 puts 18% there (~13 tok/s). Every call
+    # uses the same value, because changing it reloads the model (~4.5 s).
+    ollama_num_ctx: int = 12_288
+    # Tokens kept free for the synthesizer's report; its prompt gets the rest.
+    synth_max_output_tokens: int = 2_048
 
     # Local embedding model (384 dims -> matches vector(384) in migrations/001_init.sql).
     # bge-small-en-v1.5 reads 512 tokens, so a whole 500-token chunk is embedded.
@@ -64,10 +78,6 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3000"
-
-    # $/1M-token prices for cost accounting
-    price_in_per_mtok: float = 0.30
-    price_out_per_mtok: float = 2.50
 
     @property
     def gemini_key_list(self) -> list[str]:

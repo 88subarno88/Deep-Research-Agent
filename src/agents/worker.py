@@ -6,6 +6,8 @@ Flow (a corrective-RAG loop):
   2. Else fetch -> chunk -> embed -> write back to memory, then retrieve.
      Fetch prefers Tavily's server-side content (raw_content), adds Wikipedia +
      arXiv as reliable sources, and only scrapes URLs Tavily didn't extract.
+     If Tavily is unavailable (no key, quota, timeout), Wikipedia and arXiv
+     carry on alone.
   3. Grade the context; if weak, rewrite the query and retry (bounded).
   4. Return top chunks + sources for the synthesizer.
 """
@@ -22,13 +24,22 @@ from src.memory.retrieval import Retriever
 from src.memory.store import MemoryStore, Retrieved, content_hash
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
-from src.observability import CostTracker, trace
+from src.observability import BudgetExceeded, CostTracker, trace
 from src.tools.scrape import scrape_url
-from src.tools.search import arxiv_search, tavily_search, wikipedia_search
+from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedia_search
 
 log = logging.getLogger(__name__)
 
 _GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader.txt").read_text()
+
+
+_warned: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        log.warning(message)
 
 
 @dataclass
@@ -48,7 +59,7 @@ class Worker:
         embedder: EmbeddingClient,
         llm: LLMClient,
         cost: CostTracker,
-        retrieval_strategy: str = "rerank",
+        retrieval_strategy: str = "hybrid",
     ):
         self.store = store
         self.retriever = retriever
@@ -74,7 +85,7 @@ class Worker:
 
         # 2) Fetch what's missing, then 3) grade + corrective retry.
         for attempt in range(settings.max_corrective_retries + 1):
-            await self._fetch_and_store(query)
+            result.notes.extend(await self._fetch_and_store(query))
             retrieved = await self.retriever.retrieve(query, strategy=self.strategy)
             result.chunks = retrieved.chunks
 
@@ -91,14 +102,14 @@ class Worker:
 
         return result
 
-    async def _fetch_and_store(self, query: str):
+    async def _fetch_and_store(self, query: str) -> list[str]:
         """Gather page texts, preferring sources that don't need scraping.
 
         URLs stored within the last REFETCH_AFTER_DAYS are skipped: they're
         already in memory, and re-reading them would only cost time.
         """
-        self.cost.record_tool("tavily_search")
-        results = await tavily_search(query, max_results=5, include_raw=True)
+        notes: list[str] = []
+        results = await self._web_search(query, notes)
 
         docs: list[tuple[str, str, str]] = []  # (url, title, text)
         to_scrape: list[tuple[str, str]] = []  # (url, title) needing a scrape
@@ -111,14 +122,15 @@ class Worker:
             else:
                 to_scrape.append((r.url, r.title))  # fall back to scraping
 
-        # Wikipedia: reliable, never blocked.
+        # Wikipedia: reliable, never blocked. Also the fallback when Tavily fails.
         try:
             self.cost.record_tool("wikipedia")
             wiki = await wikipedia_search(query)
             if wiki and wiki.raw_content:
                 docs.append((wiki.url, wiki.title, wiki.raw_content))
-        except Exception:  # noqa: BLE001 - bonus source; never block on it
-            pass
+        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
+            log.warning("Wikipedia search failed: %r", exc)
+            notes.append("Wikipedia search failed")
 
         # arXiv: primary sources for ML/retrieval topics.
         try:
@@ -126,8 +138,9 @@ class Worker:
             for paper in await arxiv_search(query, max_results=2):
                 if paper.raw_content:
                     docs.append((paper.url, paper.title, paper.raw_content))
-        except Exception:  # noqa: BLE001 - bonus source; never block on it
-            pass
+        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
+            log.warning("arXiv search failed: %r", exc)
+            notes.append("arXiv search failed")
 
         fresh = await self.store.fresh_urls(
             [url for url, _, _ in docs] + [url for url, _ in to_scrape],
@@ -147,6 +160,26 @@ class Worker:
                     docs.append((page.url, page.title or title, page.text))
 
         await self._store_documents(docs)
+        return notes
+
+    async def _web_search(self, query: str, notes: list[str]) -> list[SearchResult]:
+        """Tavily results, or none if Tavily is unavailable.
+
+        A missing key, an exhausted quota (429), a timeout or any other error
+        leaves Wikipedia and arXiv as the only sources instead of failing the
+        worker.
+        """
+        if not settings.tavily_api_key:
+            _warn_once("TAVILY_API_KEY is not set; searching Wikipedia and arXiv only")
+            notes.append("no Tavily key: Wikipedia and arXiv only")
+            return []
+        self.cost.record_tool("tavily_search")
+        try:
+            return await tavily_search(query, max_results=5, include_raw=True)
+        except Exception as exc:  # noqa: BLE001 - fall back to the other sources
+            log.warning("Tavily search failed (%r); using Wikipedia and arXiv only", exc)
+            notes.append("Tavily failed: Wikipedia and arXiv only")
+            return []
 
     async def _store_documents(self, docs: list[tuple[str, str, str]]):
         """Chunk, embed and write each (url, title, text) page to memory.
@@ -198,8 +231,10 @@ class Worker:
         context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
         prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         try:
-            data = await self.llm.generate_json(prompt, system=_GRADER_PROMPT)
-            self.cost.llm_calls += 1
-            return data
-        except Exception:  # noqa: BLE001
-            return {"sufficient": True}  # fail-open so a grader hiccup never blocks
+            return await self.llm.generate_json(prompt, system=_GRADER_PROMPT, cost=self.cost)
+        except BudgetExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # Fail open: a grader hiccup shouldn't block the answer.
+            log.warning("grader failed (%s); treating the context as sufficient", exc)
+            return {"sufficient": True}

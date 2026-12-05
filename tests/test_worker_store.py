@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
 from src.agents import worker as worker_module
@@ -24,6 +25,7 @@ def worker(fake_store, fake_embedder):
         fake_embedder,
         FakeLLM({"sufficient": True}),
         CostTracker(),
+        retrieval_strategy="hybrid",  # rerank would load the real cross-encoder
     )
 
 
@@ -113,39 +115,60 @@ async def test_an_unchanged_page_counts_as_freshly_fetched(worker, fake_store):
 
 
 class FakeTools:
-    """Stands in for the search and scrape functions the worker imports."""
+    """Stands in for the search and scrape functions the worker imports.
 
-    def __init__(self, tavily_results):
+    Set tavily_error, wikipedia_error or arxiv_error to make that source fail.
+    """
+
+    def __init__(self, tavily_results, wikipedia=None, arxiv=()):
         self.tavily_results = tavily_results
+        self.wikipedia = wikipedia
+        self.arxiv = list(arxiv)
+        self.tavily_error = self.wikipedia_error = self.arxiv_error = None
+        self.tavily_calls = 0
         self.scraped: list[str] = []
 
     async def tavily_search(self, query, max_results, include_raw):
+        self.tavily_calls += 1
+        if self.tavily_error:
+            raise self.tavily_error
         return self.tavily_results
 
     async def wikipedia_search(self, query):
-        return None
+        if self.wikipedia_error:
+            raise self.wikipedia_error
+        return self.wikipedia
 
     async def arxiv_search(self, query, max_results):
-        return []
+        if self.arxiv_error:
+            raise self.arxiv_error
+        return self.arxiv
 
     async def scrape_url(self, url):
         self.scraped.append(url)
         return ScrapedPage(url=url, title="Scraped", text=f"Scraped text of {url}.")
 
 
-@pytest.fixture
-def tools(monkeypatch):
-    fake = FakeTools(
-        [
-            SearchResult("https://old.example", "Old", "", raw_content="Updated old page."),
-            SearchResult("https://new.example", "New", "", raw_content="A new page."),
-            SearchResult("https://scrape-old.example", "SO", "", raw_content=None),
-            SearchResult("https://scrape-new.example", "SN", "", raw_content=None),
-        ]
-    )
+def _install(monkeypatch, fake: FakeTools) -> FakeTools:
     for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
         monkeypatch.setattr(worker_module, name, getattr(fake, name))
+    monkeypatch.setattr(settings, "tavily_api_key", "test-key")
     return fake
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    return _install(
+        monkeypatch,
+        FakeTools(
+            [
+                SearchResult("https://old.example", "Old", "", raw_content="Updated old page."),
+                SearchResult("https://new.example", "New", "", raw_content="A new page."),
+                SearchResult("https://scrape-old.example", "SO", "", raw_content=None),
+                SearchResult("https://scrape-new.example", "SN", "", raw_content=None),
+            ]
+        ),
+    )
 
 
 async def test_recently_fetched_urls_are_skipped(worker, fake_store, tools):
@@ -177,3 +200,67 @@ async def test_urls_older_than_the_refetch_window_are_read_again(
 
     contents = {d["url"]: d["content"] for d in fake_store.documents}
     assert contents["https://old.example"] == "Updated old page."
+
+
+# ---- Tavily fallback ----
+
+WIKI = SearchResult(
+    "https://en.wikipedia.org/wiki/Okapi_BM25", "Okapi BM25", "", "BM25 ranks documents."
+)
+PAPER = SearchResult("https://arxiv.org/abs/1", "A paper", "", "A paper\n\nAbout ranking.")
+
+
+@pytest.fixture
+def backup_tools(monkeypatch):
+    tavily = [SearchResult("https://web.example", "Web", "", raw_content="A web page.")]
+    return _install(monkeypatch, FakeTools(tavily, wikipedia=WIKI, arxiv=[PAPER]))
+
+
+def _stored(fake_store) -> set[str]:
+    return {d["url"] for d in fake_store.documents}
+
+
+async def test_no_tavily_key_uses_wikipedia_and_arxiv(
+    worker, fake_store, backup_tools, monkeypatch
+):
+    monkeypatch.setattr(settings, "tavily_api_key", "")
+    notes = await worker._fetch_and_store("bm25")
+    assert backup_tools.tavily_calls == 0
+    assert _stored(fake_store) == {WIKI.url, PAPER.url}
+    assert notes == ["no Tavily key: Wikipedia and arXiv only"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.HTTPStatusError(
+            "429 Too Many Requests",
+            request=httpx.Request("POST", "https://api.tavily.com/search"),
+            response=httpx.Response(429),
+        ),
+        httpx.ReadTimeout("timed out"),
+        httpx.ConnectError("no route to host"),
+    ],
+    ids=["429", "timeout", "connect-error"],
+)
+async def test_tavily_failure_falls_back(worker, fake_store, backup_tools, error, caplog):
+    backup_tools.tavily_error = error
+    notes = await worker._fetch_and_store("bm25")
+    assert _stored(fake_store) == {WIKI.url, PAPER.url}
+    assert notes == ["Tavily failed: Wikipedia and arXiv only"]
+    assert "Tavily search failed" in caplog.text
+
+
+async def test_one_backup_source_failing_does_not_stop_the_other(worker, fake_store, backup_tools):
+    backup_tools.wikipedia_error = httpx.ReadTimeout("slow")
+    notes = await worker._fetch_and_store("bm25")
+    assert _stored(fake_store) == {"https://web.example", PAPER.url}
+    assert notes == ["Wikipedia search failed"]
+
+
+async def test_worker_answers_without_tavily(worker, backup_tools, monkeypatch):
+    monkeypatch.setattr(settings, "tavily_api_key", "")
+    result = await worker.run("How does BM25 rank documents?")
+    assert result.chunks, "the worker should still find context"
+    assert {c.source_url for c in result.chunks} <= {WIKI.url, PAPER.url}
+    assert "no Tavily key: Wikipedia and arXiv only" in result.notes
