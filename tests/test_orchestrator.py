@@ -8,6 +8,7 @@ import pytest
 
 from src import orchestrator as orchestrator_module
 from src.agents.worker import WorkerResult
+from src.memory.retrieval import Retriever
 from src.memory.store import Retrieved
 from src.observability import BudgetExceeded
 from src.orchestrator import Orchestrator
@@ -112,3 +113,48 @@ async def test_a_dependency_cycle_still_runs_everything(scripted, fake_store, fa
     result = await _orchestrator(plan, fake_store, fake_embedder).run("question")
     assert sorted(e for e in scripted.events if e.startswith("end")) == ["end a", "end b"]
     assert result.error is None
+
+
+# ---- strategies ----
+
+
+def test_default_strategy_is_hybrid(fake_store, fake_embedder):
+    orch = Orchestrator(fake_store, embedder=fake_embedder, llm=FakeLLM("x"))
+    assert orch.strategy == "hybrid"
+
+
+@pytest.mark.parametrize("name", ["baseline", "bm25", "", "Hybrid"])
+def test_unknown_strategies_are_rejected(name, fake_store, fake_embedder):
+    # Regression: run_eval accepted "baseline", which Retriever ran as rerank.
+    with pytest.raises(ValueError, match="unknown strategy"):
+        Orchestrator(fake_store, retrieval_strategy=name, embedder=fake_embedder, llm=FakeLLM("x"))
+
+
+async def test_retriever_rejects_unknown_strategies(fake_store, fake_embedder):
+    with pytest.raises(ValueError, match="unknown retrieval strategy"):
+        await Retriever(fake_store, fake_embedder).retrieve("q", strategy="baseline")
+
+
+class UntouchableStore:
+    """Fails the test if the closed-book path touches memory."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"closed_book must not use the store (called {name})")
+
+
+async def test_closed_book_answers_with_one_call_and_no_retrieval(scripted):
+    llm = FakeLLM("RRF sums reciprocal ranks.")
+    orch = Orchestrator(UntouchableStore(), retrieval_strategy="closed_book", llm=llm)
+    assert orch.embedder is None  # the embedding model is never loaded
+    await orch.setup()  # no migrations, no model check
+
+    result = await orch.run("What is RRF?")
+
+    assert result.strategy == "closed_book"
+    assert result.report.text == "RRF sums reciprocal ranks." and result.report.sources == []
+    assert result.plan.subquestions == [] and result.worker_results == []
+    assert scripted.events == []  # no workers
+    assert len(llm.calls) == 1
+    assert llm.calls[0]["prompt"] == "What is RRF?"
+    assert "own knowledge" in llm.calls[0]["system"]
+    assert result.cost["llm_calls"] == 1 and result.cost["cost_usd"] == 0.0

@@ -59,7 +59,7 @@ class Worker:
         embedder: EmbeddingClient,
         llm: LLMClient,
         cost: CostTracker,
-        retrieval_strategy: str = "rerank",
+        retrieval_strategy: str = "hybrid",
     ):
         self.store = store
         self.retriever = retriever

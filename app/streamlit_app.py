@@ -24,7 +24,7 @@ from reportlab.platypus import (
 )
 
 from src.logging_setup import configure_logging
-from src.orchestrator import Orchestrator
+from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator
 
 configure_logging()
 
@@ -325,7 +325,12 @@ with tab_run:
         question = st.text_input("Your research question", "What is Reciprocal Rank Fusion?")
     with col2:
         provider = st.selectbox("Model provider", ["ollama", "gemini"])
-        strategy = st.selectbox("Retrieval strategy", ["hybrid", "dense_only", "rerank"])
+        strategy = st.selectbox(
+            "Retrieval strategy",
+            STRATEGIES,
+            index=STRATEGIES.index(DEFAULT_STRATEGY),
+            help="closed_book answers from the model alone, with no retrieval (the baseline).",
+        )
 
     if st.button("Research", type="primary"):
         with st.spinner(

@@ -305,16 +305,19 @@ docker compose up -d
 ollama pull qwen2.5:7b
 ```
 
-**5. Try a single question:**
+**5. Try a single question** (the strategy is optional; `hybrid` is the default):
 ```bash
 python -m src.orchestrator "What is Reciprocal Rank Fusion?"
+python -m src.orchestrator "What is Reciprocal Rank Fusion?" closed_book
 ```
 
-**6. Run the full benchmark** (one command per strategy):
+**6. Run the full benchmark** (one command per strategy; results go to
+`evals/results/<strategy>_<provider>.json`):
 ```bash
-python -m evals.run_eval --strategy dense_only --provider ollama --out v2_rag.json
-python -m evals.run_eval --strategy hybrid     --provider ollama --out v3_hybrid.json
-python -m evals.run_eval --strategy rerank     --provider ollama --out v4_rerank.json
+python -m evals.run_eval --strategy closed_book  # no retrieval: the baseline
+python -m evals.run_eval --strategy dense_only
+python -m evals.run_eval --strategy hybrid
+python -m evals.run_eval --strategy rerank
 ```
 
 **7. Optional — open the UI:**

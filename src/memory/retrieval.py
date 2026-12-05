@@ -26,6 +26,8 @@ from src.config import settings
 from src.memory.store import MemoryStore, Retrieved
 from src.models.embeddings import EmbeddingClient
 
+RETRIEVAL_STRATEGIES = ("dense_only", "hybrid", "rerank")
+
 
 @dataclass
 class RetrievalResult:
@@ -59,7 +61,11 @@ class Retriever:
         self.store = store
         self.embedder = embedder
 
-    async def retrieve(self, query: str, strategy: str = "rerank") -> RetrievalResult:
+    async def retrieve(self, query: str, strategy: str = "hybrid") -> RetrievalResult:
+        if strategy not in RETRIEVAL_STRATEGIES:
+            raise ValueError(
+                f"unknown retrieval strategy {strategy!r}; expected one of {RETRIEVAL_STRATEGIES}"
+            )
         if strategy == "dense_only":
             qvec = await self.embedder.embed_query_async(query)
             chunks = await self.store.dense_search(qvec, settings.retrieval_k)
@@ -76,7 +82,7 @@ class Retriever:
         if strategy == "hybrid":
             return RetrievalResult(fused[: settings.retrieval_k], "hybrid")
 
-        # strategy == "rerank"
+        # strategy == "rerank" (validated above)
         reranked = await self._rerank(query, fused[: settings.overfetch_k])
         return RetrievalResult(reranked[: settings.retrieval_k], "rerank")
 
