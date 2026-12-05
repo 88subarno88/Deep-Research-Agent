@@ -51,10 +51,17 @@ class FakeLLM(LLMClient):
         json_mode: bool = False,
         temperature: float = 0.2,
         timeout: float = 600.0,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         index = min(len(self.calls), len(self.replies) - 1)
         self.calls.append(
-            {"prompt": prompt, "system": system, "json_mode": json_mode, "temperature": temperature}
+            {
+                "prompt": prompt,
+                "system": system,
+                "json_mode": json_mode,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
         )
         reply = self.replies[index]
         if callable(reply) and not isinstance(reply, BaseException):

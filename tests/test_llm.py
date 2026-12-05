@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
 import pytest
 
 from src.agents.worker import Worker
+from src.config import settings
 from src.memory.retrieval import Retriever
 from src.memory.store import Retrieved
-from src.models.llm import JSONParseError, LLMResponse, parse_json
+from src.models import llm as llm_module
+from src.models.llm import JSONParseError, LLMClient, LLMResponse, estimate_tokens, parse_json
 from src.models.pricing import call_cost_usd
 from src.observability import BudgetExceeded, CostTracker
 from tests.fakes import FakeLLM
@@ -134,3 +139,55 @@ async def test_grader_does_not_swallow_the_budget(fake_store, fake_embedder):
     worker = _worker(FakeLLM({"sufficient": True}), fake_store, fake_embedder, cost)
     with pytest.raises(BudgetExceeded):
         await worker._grade("q", CHUNKS)
+
+
+# ---- what is sent to Ollama ----
+
+
+@pytest.fixture
+def ollama_requests(monkeypatch):
+    """Capture Ollama request bodies instead of sending them."""
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"message": {"content": "{}"}, "prompt_eval_count": 3, "eval_count": 1},
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    return sent
+
+
+async def test_every_ollama_call_sets_num_ctx(ollama_requests, monkeypatch):
+    # Regression: num_ctx was never sent, so Ollama used its default of 4096
+    # tokens and silently dropped the start of longer prompts.
+    monkeypatch.setattr(settings, "ollama_num_ctx", 12288)
+    client = LLMClient(provider="ollama")
+    await client.generate("hello")
+    await client.generate_json("give json")
+    await client.generate("long report", max_tokens=2048)
+
+    assert [b["options"]["num_ctx"] for b in ollama_requests] == [12288] * 3
+    assert "num_predict" not in ollama_requests[0]["options"]
+    assert ollama_requests[2]["options"]["num_predict"] == 2048
+    assert client.context_window == 12288
+
+
+async def test_oversized_prompts_are_flagged(ollama_requests, monkeypatch, caplog):
+    monkeypatch.setattr(settings, "ollama_num_ctx", 1000)
+    await LLMClient(provider="ollama").generate("word " * 2000)
+    assert "may exceed num_ctx=1000" in caplog.text
+
+
+def test_token_estimate_is_on_the_high_side():
+    # Measured with qwen2.5 on Wikipedia text: 3.6 to 5.1 characters per token.
+    # The estimate must never be lower than the real count.
+    text = "x" * 3600  # 1,000 tokens at the densest measured rate
+    assert estimate_tokens(text) >= 1000

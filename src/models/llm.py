@@ -11,12 +11,16 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import logging
+import math
 import re
 from dataclasses import dataclass
 
 import httpx
 
 from src.config import settings
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -50,6 +54,20 @@ async def _gemini_post(url: str, body: dict, timeout: float, max_rounds: int = 5
         r = await client.post(url, headers={"x-goog-api-key": next(_key_cycle)}, json=body)
         r.raise_for_status()
         return r.json()
+
+
+# Characters per token used to estimate prompt sizes without the model's
+# tokenizer (Ollama has no tokenize endpoint). Measured with qwen2.5 on
+# Wikipedia articles: 3.6 (math-heavy, Okapi BM25) to 5.1 chars/token. 3.2
+# overestimates every one of them, so an estimated fit is a real fit.
+CHARS_PER_TOKEN = 3.2
+
+GEMINI_CONTEXT_TOKENS = 1_048_576
+
+
+def estimate_tokens(text: str) -> int:
+    """A deliberately high estimate of the tokens `text` takes."""
+    return math.ceil(len(text) / CHARS_PER_TOKEN)
 
 
 class JSONParseError(ValueError):
@@ -93,6 +111,13 @@ class LLMClient:
     def __init__(self, provider: str | None = None):
         self.provider = provider or settings.primary_provider
 
+    @property
+    def context_window(self) -> int:
+        """Tokens of prompt plus reply the model can see in one call."""
+        if self.provider == "ollama":
+            return settings.ollama_num_ctx
+        return GEMINI_CONTEXT_TOKENS
+
     async def generate(
         self,
         prompt: str,
@@ -100,11 +125,13 @@ class LLMClient:
         json_mode: bool = False,
         temperature: float = 0.2,
         timeout: float = 600.0,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
+        """One completion. `max_tokens` caps the reply's length."""
         if self.provider == "gemini":
-            return await self._gemini(prompt, system, json_mode, temperature, timeout)
+            return await self._gemini(prompt, system, json_mode, temperature, timeout, max_tokens)
         if self.provider == "ollama":
-            return await self._ollama(prompt, system, json_mode, temperature, timeout)
+            return await self._ollama(prompt, system, json_mode, temperature, timeout, max_tokens)
         raise ValueError(f"Unknown provider: {self.provider}")
 
     async def generate_json(
@@ -128,7 +155,9 @@ class LLMClient:
                 cost.json_failures += 1
             raise
 
-    async def _gemini(self, prompt, system, json_mode, temperature, timeout) -> LLMResponse:
+    async def _gemini(
+        self, prompt, system, json_mode, temperature, timeout, max_tokens
+    ) -> LLMResponse:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{settings.gemini_model}:generateContent"
@@ -141,6 +170,8 @@ class LLMClient:
             body["systemInstruction"] = {"parts": [{"text": system}]}
         if json_mode:
             body["generationConfig"]["responseMimeType"] = "application/json"
+        if max_tokens:
+            body["generationConfig"]["maxOutputTokens"] = max_tokens
 
         data = await _gemini_post(url, body, timeout)
 
@@ -157,20 +188,36 @@ class LLMClient:
             provider="gemini",
         )
 
-    async def _ollama(self, prompt, system, json_mode, temperature, timeout) -> LLMResponse:
+    async def _ollama(
+        self, prompt, system, json_mode, temperature, timeout, max_tokens
+    ) -> LLMResponse:
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
+        options: dict = {"temperature": temperature, "num_ctx": settings.ollama_num_ctx}
+        if max_tokens:
+            options["num_predict"] = max_tokens
         body = {
             "model": settings.ollama_model,
             "messages": messages,
             "stream": False,
-            "options": {"temperature": temperature},
+            "options": options,
         }
         if json_mode:
             body["format"] = "json"
             messages[-1]["content"] += "\n\nRespond with valid JSON only."
+
+        # Ollama doesn't fail on an oversized prompt: it silently drops the
+        # start. Say so, since that's where the instructions usually are.
+        estimate = sum(estimate_tokens(m["content"]) for m in messages) + (max_tokens or 0)
+        if estimate > settings.ollama_num_ctx:
+            log.warning(
+                "prompt (~%d tokens with the reply) may exceed num_ctx=%d; "
+                "Ollama will drop its start",
+                estimate,
+                settings.ollama_num_ctx,
+            )
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             r = await client.post(f"{settings.ollama_base_url}/api/chat", json=body)

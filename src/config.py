@@ -30,6 +30,14 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
+    # Context window sent with every Ollama call. Ollama's default (4096) silently
+    # drops the start of longer prompts. Measured on an RTX 4050 (6 GB) with
+    # qwen2.5:7b: 4096 runs fully on the GPU at ~41 tok/s; 12288 puts 16% of the
+    # model on the CPU (~17 tok/s); 16384 puts 18% there (~13 tok/s). Every call
+    # uses the same value, because changing it reloads the model (~4.5 s).
+    ollama_num_ctx: int = 12_288
+    # Tokens kept free for the synthesizer's report; its prompt gets the rest.
+    synth_max_output_tokens: int = 2_048
 
     # Local embedding model (384 dims -> matches vector(384) in migrations/001_init.sql).
     # bge-small-en-v1.5 reads 512 tokens, so a whole 500-token chunk is embedded.
