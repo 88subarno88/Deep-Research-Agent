@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 
 from src.config import settings
+from src.models.pricing import call_cost_usd
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +41,23 @@ class BudgetExceeded(Exception):
 
 @dataclass
 class CostTracker:
-    """Accumulates token usage for a single query and enforces the budget."""
+    """Token usage and cost of one query (or one judge run), with a token budget.
 
+    Every LLM call must go through record_llm, including JSON calls
+    (LLMClient.generate_json records them when given the tracker). Cost is
+    priced per call from the model that answered (src/models/pricing.py), so a
+    run that mixes local and cloud models is priced correctly.
+
+    max_tokens=None disables the budget (used for the eval judge).
+    """
+
+    max_tokens: int | None = field(default_factory=lambda: settings.max_tokens_per_query)
     input_tokens: int = 0
     output_tokens: int = 0
+    cost_usd: float = 0.0
     llm_calls: int = 0
+    unpriced_calls: int = 0  # cloud calls to a model with no known price
+    json_failures: int = 0  # JSON-mode replies that couldn't be parsed
     tool_calls: int = 0
     events: list[str] = field(default_factory=list)
 
@@ -52,21 +65,17 @@ class CostTracker:
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
 
-    @property
-    def cost_usd(self) -> float:
-        return (
-            self.input_tokens / 1_000_000 * settings.price_in_per_mtok
-            + self.output_tokens / 1_000_000 * settings.price_out_per_mtok
-        )
-
     def record_llm(self, resp):
-        self.input_tokens += getattr(resp, "input_tokens", 0)
-        self.output_tokens += getattr(resp, "output_tokens", 0)
+        self.input_tokens += resp.input_tokens
+        self.output_tokens += resp.output_tokens
         self.llm_calls += 1
-        if self.total_tokens > settings.max_tokens_per_query:
-            raise BudgetExceeded(
-                f"token budget {settings.max_tokens_per_query} exceeded ({self.total_tokens})"
-            )
+        cost = call_cost_usd(resp.provider, resp.model, resp.input_tokens, resp.output_tokens)
+        if cost is None:
+            self.unpriced_calls += 1
+        else:
+            self.cost_usd += cost
+        if self.max_tokens is not None and self.total_tokens > self.max_tokens:
+            raise BudgetExceeded(f"token budget {self.max_tokens} exceeded ({self.total_tokens})")
 
     def record_tool(self, name: str):
         self.tool_calls += 1
@@ -80,6 +89,8 @@ class CostTracker:
             "llm_calls": self.llm_calls,
             "tool_calls": self.tool_calls,
             "cost_usd": round(self.cost_usd, 6),
+            "unpriced_calls": self.unpriced_calls,
+            "json_failures": self.json_failures,
         }
 
 

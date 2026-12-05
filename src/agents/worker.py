@@ -22,7 +22,7 @@ from src.memory.retrieval import Retriever
 from src.memory.store import MemoryStore, Retrieved, content_hash
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
-from src.observability import CostTracker, trace
+from src.observability import BudgetExceeded, CostTracker, trace
 from src.tools.scrape import scrape_url
 from src.tools.search import arxiv_search, tavily_search, wikipedia_search
 
@@ -198,8 +198,10 @@ class Worker:
         context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
         prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         try:
-            data = await self.llm.generate_json(prompt, system=_GRADER_PROMPT)
-            self.cost.llm_calls += 1
-            return data
-        except Exception:  # noqa: BLE001
-            return {"sufficient": True}  # fail-open so a grader hiccup never blocks
+            return await self.llm.generate_json(prompt, system=_GRADER_PROMPT, cost=self.cost)
+        except BudgetExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # Fail open: a grader hiccup shouldn't block the answer.
+            log.warning("grader failed (%s); treating the context as sufficient", exc)
+            return {"sufficient": True}

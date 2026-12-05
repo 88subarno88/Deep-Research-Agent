@@ -16,22 +16,32 @@ from datetime import UTC, datetime, timedelta
 from itertools import count
 
 from src.memory.store import EmbeddingModelMismatch, Retrieved, content_hash
-from src.models.llm import LLMResponse
+from src.models.llm import LLMClient, LLMResponse
 
 
-class FakeLLM:
+class FakeLLM(LLMClient):
     """Returns scripted replies, in order, and records every call.
 
-    A reply can be a string, a dict (serialised to JSON), or a callable that
-    receives the prompt and returns either. When the script runs out the last
+    generate_json is the real LLMClient one, so JSON parsing and cost
+    recording behave exactly as in production.
+
+    A reply can be a string, a dict (serialised to JSON), an exception
+    instance (raised, to simulate a failed call), or a callable that receives
+    the prompt and returns any of those. When the script runs out the last
     reply is repeated, so a single reply serves any number of calls.
     """
 
-    def __init__(self, *replies: str | dict | Callable[[str], str | dict], provider: str = "fake"):
+    def __init__(
+        self,
+        *replies: str | dict | BaseException | Callable[[str], str | dict | BaseException],
+        provider: str = "ollama",
+        model: str = "fake-model",
+    ):
         if not replies:
             raise ValueError("FakeLLM needs at least one scripted reply")
         self.replies = list(replies)
         self.provider = provider
+        self.model = model
         self.calls: list[dict] = []
 
     async def generate(
@@ -47,20 +57,18 @@ class FakeLLM:
             {"prompt": prompt, "system": system, "json_mode": json_mode, "temperature": temperature}
         )
         reply = self.replies[index]
-        if callable(reply):
+        if callable(reply) and not isinstance(reply, BaseException):
             reply = reply(prompt)
+        if isinstance(reply, BaseException):
+            raise reply
         text = json.dumps(reply) if isinstance(reply, dict) else reply
         return LLMResponse(
             text=text,
             input_tokens=len(prompt.split()),
             output_tokens=len(text.split()),
-            model="fake-model",
+            model=self.model,
             provider=self.provider,
         )
-
-    async def generate_json(self, prompt: str, system: str | None = None, **kw) -> dict:
-        resp = await self.generate(prompt, system=system, json_mode=True, **kw)
-        return json.loads(resp.text)
 
 
 class FakeEmbedder:

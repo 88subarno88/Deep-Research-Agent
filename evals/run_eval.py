@@ -12,6 +12,7 @@ from evals.metrics import answer_relevance, citation_accuracy, faithfulness
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.models.llm import LLMClient
+from src.observability import CostTracker
 from src.orchestrator import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -81,8 +82,10 @@ async def run_eval(strategy: str, provider: str, out_name: str):
             latency = time.time() - start_time
 
             cit_acc = citation_accuracy(sources, row.get("must_cite_sources", []))
-            faith_score, unsupported = await faithfulness(answer, context, judge)
-            rel_score = await answer_relevance(row["question"], answer, judge)
+            # The judge's tokens are tracked apart from the agent's, with no budget.
+            judge_cost = CostTracker(max_tokens=None)
+            faith_score, unsupported = await faithfulness(answer, context, judge, judge_cost)
+            rel_score = await answer_relevance(row["question"], answer, judge, judge_cost)
             hallucination_rate = 1.0 - faith_score if answer else 1.0
 
             logger.info(
@@ -106,6 +109,8 @@ async def run_eval(strategy: str, provider: str, out_name: str):
                     "latency_sec": round(latency, 2),
                     "cost_usd": cost_usd,
                     "total_tokens": total_tokens,
+                    "judge_cost_usd": round(judge_cost.cost_usd, 6),
+                    "judge_tokens": judge_cost.total_tokens,
                 },
                 "outputs": {
                     "answer": answer,
@@ -130,6 +135,9 @@ async def run_eval(strategy: str, provider: str, out_name: str):
             ),
             "mean_latency_sec": round(mean(r["performance"]["latency_sec"] for r in results), 2),
             "total_cost_usd": round(sum(r["performance"]["cost_usd"] for r in results), 4),
+            "total_judge_cost_usd": round(
+                sum(r["performance"]["judge_cost_usd"] for r in results), 4
+            ),
         }
     else:
         agg = {}

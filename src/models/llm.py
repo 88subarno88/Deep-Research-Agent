@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -51,6 +52,43 @@ async def _gemini_post(url: str, body: dict, timeout: float, max_rounds: int = 5
         return r.json()
 
 
+class JSONParseError(ValueError):
+    """An LLM reply in JSON mode that isn't valid JSON."""
+
+    def __init__(self, text: str):
+        super().__init__(f"reply is not valid JSON: {text[:200]!r}")
+        self.text = text
+        self.response: LLMResponse | None = None
+
+
+_FENCE = re.compile(r"^```[a-zA-Z]*\s*\n?(.*?)\n?```\s*$", re.DOTALL)
+
+
+def parse_json(text: str) -> dict:
+    """Parse a JSON object from an LLM reply.
+
+    Accepts a bare object, one wrapped in a ```json code fence, or one
+    surrounded by prose (the outermost {...} is tried). Raises JSONParseError
+    otherwise, and also if the JSON isn't an object.
+    """
+    text = text.strip()
+    fenced = _FENCE.match(text)
+    if fenced:
+        text = fenced.group(1).strip()
+    candidates = [text]
+    i, j = text.find("{"), text.rfind("}")
+    if i != -1 and j > i:
+        candidates.append(text[i : j + 1])
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
+    raise JSONParseError(text)
+
+
 class LLMClient:
     def __init__(self, provider: str | None = None):
         self.provider = provider or settings.primary_provider
@@ -69,24 +107,25 @@ class LLMClient:
             return await self._ollama(prompt, system, json_mode, temperature, timeout)
         raise ValueError(f"Unknown provider: {self.provider}")
 
-    async def generate_json(self, prompt: str, system: str | None = None, **kw) -> dict:
-        """Call generate in JSON mode and parse defensively."""
+    async def generate_json(
+        self, prompt: str, system: str | None = None, *, cost=None, **kw
+    ) -> dict:
+        """Call generate in JSON mode and parse the reply leniently.
+
+        Pass the run's CostTracker as `cost`: the call's tokens are recorded
+        even when the reply can't be parsed, and parse failures are counted in
+        cost.json_failures. Raises JSONParseError (carrying the response) if
+        no JSON object can be recovered.
+        """
         resp = await self.generate(prompt, system=system, json_mode=True, **kw)
-        text = resp.text.strip()
-        if text.startswith("```"):
-            text = text.split("```", 2)[1]
-            if text.startswith("json"):
-                text = text[4:]
+        if cost is not None:
+            cost.record_llm(resp)
         try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            for open_c, close_c in (("{", "}"), ("[", "]")):
-                i, j = text.find(open_c), text.rfind(close_c)
-                if i != -1 and j != -1:
-                    try:
-                        return json.loads(text[i : j + 1])
-                    except json.JSONDecodeError:
-                        continue
+            return parse_json(resp.text)
+        except JSONParseError as exc:
+            exc.response = resp
+            if cost is not None:
+                cost.json_failures += 1
             raise
 
     async def _gemini(self, prompt, system, json_mode, temperature, timeout) -> LLMResponse:

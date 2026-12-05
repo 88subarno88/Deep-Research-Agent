@@ -65,10 +65,6 @@ class Settings(BaseSettings):
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3000"
 
-    # $/1M-token prices for cost accounting
-    price_in_per_mtok: float = 0.30
-    price_out_per_mtok: float = 2.50
-
     @property
     def gemini_key_list(self) -> list[str]:
         """All Gemini keys to rotate over (extras + the single key)."""
