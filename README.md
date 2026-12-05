@@ -203,6 +203,7 @@ deep-research-agent/
 │   │       ├── planner.txt
 │   │       ├── worker_grader.txt
 │   │       ├── synthesizer.txt
+│   │       ├── synthesizer_reminder.txt  # citation rules repeated after the passages
 │   │       └── query_rewrite.txt
 │   │
 │   ├── memory/

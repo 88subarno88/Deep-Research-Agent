@@ -1,0 +1,4 @@
+Write the report now, using only the passages above.
+- Put the source number in square brackets, like [2], at the end of EVERY sentence that states a fact.
+- Write formulas in plain text (no LaTeX, no backslashes, no $).
+- If the passages don't cover part of the question, say so.

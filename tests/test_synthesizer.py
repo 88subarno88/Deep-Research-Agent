@@ -144,3 +144,9 @@ async def test_source_numbers_follow_the_kept_chunks(monkeypatch):
 def test_the_system_prompt_leaves_room_for_context():
     budget = settings.ollama_num_ctx - settings.synth_max_output_tokens - estimate_tokens(_PROMPT)
     assert budget > 8 * 500, "the default window should hold at least 8 full chunks"
+
+
+def test_citation_rules_come_after_the_passages():
+    prompt, _ = _build_prompt("q", [_chunk(1, "https://a.example", "Passage text.")])
+    assert prompt.index("Passage text.") < prompt.index("at the end of EVERY sentence")
+    assert prompt.rstrip().endswith("say so.")

@@ -27,6 +27,11 @@ from src.observability import CostTracker, trace
 log = logging.getLogger(__name__)
 
 _PROMPT = (Path(__file__).parent / "prompts" / "synthesizer.txt").read_text()
+# The key rules again, after the passages. In a long prompt a 7B model follows
+# what it read last: with only the system prompt, qwen2.5:7b cited 0 of 42
+# sentences across two test questions and wrote LaTeX; with this reminder at
+# the end it cited 25 of 34 and wrote none.
+_REMINDER = (Path(__file__).parent / "prompts" / "synthesizer_reminder.txt").read_text().strip()
 
 # Room for the chat template's own tokens (role markers etc.).
 _TEMPLATE_MARGIN = 64
@@ -71,8 +76,7 @@ def _build_prompt(query: str, chunks: list[Retrieved]) -> tuple[str, list[str]]:
     prompt = (
         f"Original question: {query}\n\n"
         f"Numbered sources:\n{source_map}\n\n"
-        "Context passages:\n" + "\n\n".join(blocks) + "\n\n"
-        "Write the cited report now."
+        "Context passages:\n" + "\n\n".join(blocks) + "\n\n" + _REMINDER
     )
     return prompt, sources
 
