@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-import pytest
+import os
 
-from tests.fakes import FakeEmbedder, FakeStore
+# Before anything imports src.config: tests use the code defaults, never the
+# developer's .env (which may set keys, models or chunk sizes CI doesn't have).
+os.environ["DRA_ENV_FILE"] = ""
+
+import pytest  # noqa: E402
+
+from tests.fakes import FakeEmbedder, FakeStore  # noqa: E402
 
 
 @pytest.fixture

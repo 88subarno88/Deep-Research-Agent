@@ -5,11 +5,17 @@ Everything tunable lives here so experiments are reproducible. Reads from a .env
 file but every field has a default so the app still imports without one.
 """
 
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # DRA_ENV_FILE picks another env file; set it empty to read none (the test
+    # suite does, so a local .env can't change test results).
+    model_config = SettingsConfigDict(
+        env_file=os.environ.get("DRA_ENV_FILE", ".env") or None, extra="ignore"
+    )
 
     # API keys (set in .env)
     gemini_api_key: str = ""
