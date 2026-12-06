@@ -1,9 +1,10 @@
 """
 Provider-agnostic LLM client.
 
-Raw httpx against each provider's REST API. Gemini rotates across multiple API
-keys on 429 and backs off when all are limited. Ollama runs a local model.
-Returns a uniform LLMResponse with token counts.
+Raw httpx against Gemini's and Ollama's REST APIs; the official SDK for
+Anthropic (used as an eval judge). Gemini rotates across multiple API keys on
+429 and backs off when all are limited. Ollama runs a local model. Returns a
+uniform LLMResponse with token counts.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import math
 import re
 from dataclasses import dataclass
 
+import anthropic
 import httpx
 
 from src.config import settings
@@ -63,6 +65,10 @@ async def _gemini_post(url: str, body: dict, timeout: float, max_rounds: int = 5
 CHARS_PER_TOKEN = 3.2
 
 GEMINI_CONTEXT_TOKENS = 1_048_576
+# Claude Haiku 5.5 and Sonnet 5.5 both read 1M tokens.
+ANTHROPIC_CONTEXT_TOKENS = 1_000_000
+# Room for adaptive thinking plus the reply when no max_tokens is given.
+ANTHROPIC_DEFAULT_MAX_TOKENS = 16_000
 
 
 def estimate_tokens(text: str) -> int:
@@ -112,15 +118,19 @@ class LLMClient:
         self.provider = provider or settings.primary_provider
         # The provider's configured model unless one is given (the eval judge
         # picks its own).
-        self.model = model or (
-            settings.ollama_model if self.provider == "ollama" else settings.gemini_model
-        )
+        self.model = model or {
+            "ollama": settings.ollama_model,
+            "anthropic": settings.anthropic_model,
+        }.get(self.provider, settings.gemini_model)
+        self._anthropic: anthropic.AsyncAnthropic | None = None
 
     @property
     def context_window(self) -> int:
         """Tokens of prompt plus reply the model can see in one call."""
         if self.provider == "ollama":
             return settings.ollama_num_ctx
+        if self.provider == "anthropic":
+            return ANTHROPIC_CONTEXT_TOKENS
         return GEMINI_CONTEXT_TOKENS
 
     async def generate(
@@ -132,7 +142,13 @@ class LLMClient:
         timeout: float = 600.0,
         max_tokens: int | None = None,
     ) -> LLMResponse:
-        """One completion. `max_tokens` caps the reply's length."""
+        """One completion. `max_tokens` caps the reply's length.
+
+        Anthropic models take no temperature (the API rejects it), so
+        `temperature` is ignored there.
+        """
+        if self.provider == "anthropic":
+            return await self._claude(prompt, system, json_mode, timeout, max_tokens)
         if self.provider == "gemini":
             return await self._gemini(prompt, system, json_mode, temperature, timeout, max_tokens)
         if self.provider == "ollama":
@@ -234,4 +250,52 @@ class LLMClient:
             output_tokens=data.get("eval_count", 0),
             model=self.model,
             provider="ollama",
+        )
+
+    def _anthropic_client(self) -> anthropic.AsyncAnthropic:
+        if self._anthropic is None:
+            # No key in settings: the SDK falls back to ANTHROPIC_API_KEY or an
+            # `ant auth login` profile.
+            self._anthropic = anthropic.AsyncAnthropic(
+                api_key=settings.anthropic_api_key or None, max_retries=4
+            )
+        return self._anthropic
+
+    async def _claude(self, prompt, system, json_mode, timeout, max_tokens) -> LLMResponse:
+        if json_mode:
+            prompt += "\n\nRespond with valid JSON only."
+        kwargs: dict = {}
+        if system:
+            kwargs["system"] = system
+        # Adaptive thinking is on by default; effort is set explicitly because
+        # the default differs between models (medium on Haiku 5.5).
+        message = await self._anthropic_client().messages.create(
+            model=self.model,
+            max_tokens=max_tokens or ANTHROPIC_DEFAULT_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"effort": settings.anthropic_effort},
+            timeout=timeout,
+            **kwargs,
+        )
+        if message.stop_reason == "refusal":
+            details = message.stop_details
+            log.warning(
+                "%s declined the request (%s)",
+                self.model,
+                getattr(details, "category", None) if details else None,
+            )
+        elif message.stop_reason == "max_tokens":
+            log.warning("%s hit max_tokens; the reply is cut off", self.model)
+        text = "".join(block.text for block in message.content if block.type == "text")
+        usage = message.usage
+        return LLMResponse(
+            text=text,
+            # Cache reads and writes are input tokens too (none are used here).
+            input_tokens=usage.input_tokens
+            + (usage.cache_read_input_tokens or 0)
+            + (usage.cache_creation_input_tokens or 0),
+            # Includes thinking tokens, which are billed as output.
+            output_tokens=usage.output_tokens,
+            model=self.model,
+            provider="anthropic",
         )

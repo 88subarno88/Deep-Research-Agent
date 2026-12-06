@@ -26,6 +26,14 @@ def test_judge_spec_is_parsed_and_slugged():
     assert judge.slug == "ollama-qwen2.5-7b"
 
 
+def test_a_claude_judge_records_that_it_has_no_temperature():
+    judge = Judge.from_spec("anthropic/claude-haiku-5-5")
+    assert judge.llm.provider == "anthropic" and judge.llm.model == "claude-haiku-5-5"
+    assert judge.slug == "anthropic-claude-haiku-5-5"
+    assert judge.temperature is None
+    assert Judge.from_spec("ollama/qwen2.5:7b").temperature == 0.0
+
+
 @pytest.mark.parametrize("spec", ["qwen2.5:7b", "openai/gpt", "ollama/", "/m"])
 def test_bad_judge_specs_are_rejected(spec):
     with pytest.raises(ValueError, match="judge must look like"):

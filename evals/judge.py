@@ -23,7 +23,8 @@ Metrics:
                   precision of (sentence, source) pairs, invalid markers; see
                   evals/citations.py
 
-Judge calls use temperature 0.
+Judge calls use temperature 0, except on Anthropic models, whose API takes no
+temperature; the result file records which.
 """
 
 from __future__ import annotations
@@ -55,6 +56,9 @@ RESULTS_DIR = Path(__file__).parent / "results"
 # ---- the judge ----
 
 
+JUDGE_PROVIDERS = ("ollama", "gemini", "anthropic")
+
+
 @dataclass
 class Judge:
     """A judge model and the running cost of its calls (no token budget)."""
@@ -67,10 +71,13 @@ class Judge:
 
     @classmethod
     def from_spec(cls, spec: str) -> Judge:
-        """'ollama/qwen2.5:7b' or 'gemini/gemini-2.5-flash'."""
+        """'ollama/qwen2.5:7b', 'gemini/gemini-2.5-flash' or 'anthropic/claude-haiku-5-5'."""
         provider, sep, model = spec.partition("/")
-        if not sep or provider not in ("ollama", "gemini") or not model:
-            raise ValueError(f"judge must look like 'ollama/<model>' or 'gemini/<model>': {spec!r}")
+        if not sep or provider not in JUDGE_PROVIDERS or not model:
+            raise ValueError(
+                f"judge must look like '<provider>/<model>' with provider one of "
+                f"{', '.join(JUDGE_PROVIDERS)}: {spec!r}"
+            )
         return cls(provider, model, LLMClient(provider=provider, model=model))
 
     @property
@@ -78,12 +85,17 @@ class Judge:
         return f"{self.provider}/{self.model}"
 
     @property
+    def temperature(self) -> float | None:
+        """0, or None where the API takes no temperature (Anthropic)."""
+        return None if self.provider == "anthropic" else 0.0
+
+    @property
     def slug(self) -> str:
         """The spec as a file-name-safe string."""
         return re.sub(r"[^A-Za-z0-9.]+", "-", self.spec).strip("-")
 
     async def ask(self, prompt: str, system: str) -> dict | None:
-        """One JSON judgment at temperature 0, or None if the reply was unusable."""
+        """One JSON judgment, or None if the reply was unusable."""
         try:
             return await self.llm.generate_json(
                 prompt, system=system, temperature=0.0, cost=self.cost
@@ -342,7 +354,7 @@ async def judge_run(
             "spec": judge.spec,
             "provider": judge.provider,
             "model": judge.model,
-            "temperature": 0.0,
+            "temperature": judge.temperature,
             "cost": judge.cost.summary(),
             "failures": judge.failures,
         },
@@ -363,7 +375,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument(
         "--judge",
         default=f"ollama/{settings.ollama_model}",
-        help="provider/model, e.g. ollama/qwen2.5:7b or gemini/gemini-2.5-flash",
+        help="provider/model, e.g. ollama/qwen2.5:7b or anthropic/claude-haiku-5-5",
     )
     ap.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = ap.parse_args(argv)

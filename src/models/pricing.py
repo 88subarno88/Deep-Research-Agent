@@ -21,6 +21,10 @@ FREE_PROVIDERS = frozenset({"ollama"})
 # Check them when adding a model; prices change.
 CLOUD_PRICES: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.30, 2.50),
+    # Haiku 5.5's price for prompts up to 100K tokens ($0.50 / $2.50 above);
+    # judge prompts are far below that.
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-5": (2.00, 10.00),
 }
 
 _warned: set[str] = set()

@@ -296,6 +296,7 @@ deep-research-agent/
 | Language         | Python 3.11+, `asyncio`                             |
 | LLM (agent+judge)| `qwen2.5:7b` via **Ollama** (local, free)           |
 | LLM (alternative)| Gemini 2.5 Flash (cloud) — supported via `--provider gemini` |
+| LLM (2nd judge)  | Claude Haiku 5.5 / Sonnet 5.5 via the `anthropic` SDK (optional) |
 | Embeddings       | `BAAI/bge-small-en-v1.5` (sentence-transformers, local, 384-dim, 512-token window) |
 | Reranker         | `bge-reranker-base` cross-encoder (local)           |
 | Vector store     | **pgvector** on Postgres                            |
@@ -355,8 +356,9 @@ python -m evals.compare --write-readme           # tables with CIs into this REA
 ```
 To score a saved run with another judge (no agent calls):
 ```bash
-python -m evals.judge --run <run_id> --judge gemini/gemini-2.5-flash
+python -m evals.judge --run <run_id> --judge anthropic/claude-haiku-5-5
 ```
+A Claude judge needs `ANTHROPIC_API_KEY` in `.env` (or `ant auth login`).
 `make eval-smoke` checks the whole loop on 5 questions.
 
 **7. Optional — open the UI:**
