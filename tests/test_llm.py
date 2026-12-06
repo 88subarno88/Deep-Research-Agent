@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -191,3 +192,186 @@ def test_token_estimate_is_on_the_high_side():
     # The estimate must never be lower than the real count.
     text = "x" * 3600  # 1,000 tokens at the densest measured rate
     assert estimate_tokens(text) >= 1000
+
+
+async def test_an_explicit_model_is_sent_and_priced(ollama_requests):
+    client = LLMClient(provider="ollama", model="llama3.1:8b")
+    resp = await client.generate("hi")
+    assert ollama_requests[0]["model"] == "llama3.1:8b"
+    assert resp.model == "llama3.1:8b"
+
+
+def test_the_configured_model_is_the_default():
+    assert LLMClient(provider="ollama").model == settings.ollama_model
+    assert LLMClient(provider="gemini").model == settings.gemini_model
+
+
+# ---- Anthropic (Claude as an eval judge) ----
+
+
+class FakeClaude:
+    """Stands in for anthropic.AsyncAnthropic: records requests, returns a scripted message."""
+
+    def __init__(self, text='{"ok": true}', stop_reason="end_turn", output_tokens=40):
+        from types import SimpleNamespace as NS
+
+        self.requests: list[dict] = []
+        reply = NS(
+            content=[NS(type="thinking", thinking=""), NS(type="text", text=text)],
+            stop_reason=stop_reason,
+            stop_details=NS(category="cyber") if stop_reason == "refusal" else None,
+            usage=NS(
+                input_tokens=1000,
+                output_tokens=output_tokens,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=None,
+            ),
+        )
+
+        async def create(**kwargs):
+            self.requests.append(kwargs)
+            return reply
+
+        self.messages = NS(create=create)
+
+
+def _claude(fake, model="claude-haiku-5-5") -> LLMClient:
+    client = LLMClient(provider="anthropic", model=model)
+    client._anthropic = fake
+    return client
+
+
+async def test_claude_request_sends_effort_and_no_temperature(monkeypatch):
+    monkeypatch.setattr(settings, "anthropic_effort", "low")
+    fake = FakeClaude()
+    cost = CostTracker(max_tokens=None)
+    data = await _claude(fake).generate_json(
+        "Judge this.", system="You judge.", temperature=0.0, cost=cost
+    )
+
+    assert data == {"ok": True}
+    (req,) = fake.requests
+    assert req["model"] == "claude-haiku-5-5"
+    assert req["system"] == "You judge."
+    assert req["output_config"] == {"effort": "low"}
+    assert "temperature" not in req  # the API rejects it
+    assert req["max_tokens"] == llm_module.ANTHROPIC_DEFAULT_MAX_TOKENS
+    assert req["messages"][0]["content"].endswith("Respond with valid JSON only.")
+    # Thinking blocks are skipped; tokens (thinking included) are priced.
+    assert (cost.input_tokens, cost.output_tokens) == (1000, 40)
+    assert cost.cost_usd == pytest.approx((1000 * 0.10 + 40 * 0.50) / 1e6)
+    assert cost.unpriced_calls == 0
+
+
+async def test_a_claude_refusal_is_an_unusable_reply(caplog):
+    fake = FakeClaude(text="", stop_reason="refusal")
+    cost = CostTracker(max_tokens=None)
+    with pytest.raises(JSONParseError):
+        await _claude(fake).generate_json("Judge this.", cost=cost)
+    assert cost.json_failures == 1 and cost.llm_calls == 1
+    assert "declined the request (cyber)" in caplog.text
+
+
+def test_claude_defaults():
+    client = LLMClient(provider="anthropic")
+    assert client.model == settings.anthropic_model
+    assert client.context_window == llm_module.ANTHROPIC_CONTEXT_TOKENS
+
+
+def test_sonnet_is_priced():
+    assert call_cost_usd("anthropic", "claude-sonnet-5-5", 1_000_000, 1_000_000) == 12.0
+
+
+# ---- Claude Code CLI (headless `claude -p` as an eval judge) ----
+
+
+class FakeProcess:
+    def __init__(self, stdout: bytes, returncode: int = 0):
+        self.stdout, self.returncode = stdout, returncode
+        self.stdin_data = b""
+
+    async def communicate(self, data):
+        self.stdin_data = data
+        return self.stdout, b""
+
+
+@pytest.fixture
+def claude_cli(monkeypatch):
+    """Replaces the `claude` subprocess; set .reply to the JSON it prints."""
+
+    class CLI:
+        reply: dict | bytes = {}
+        returncode = 0
+        calls: list[dict] = []
+
+    async def fake_exec(*args, **kwargs):
+        out = CLI.reply if isinstance(CLI.reply, bytes) else json.dumps(CLI.reply).encode()
+        proc = FakeProcess(out, CLI.returncode)
+        CLI.calls.append({"args": list(args), "proc": proc, **kwargs})
+        return proc
+
+    monkeypatch.setattr(llm_module.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    return CLI
+
+
+def _cli_result(text, **extra):
+    return {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "stop_reason": "end_turn",
+        "result": text,
+        "modelUsage": {
+            "claude-haiku-5-5": {
+                "inputTokens": 1200,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 600,
+                "outputTokens": 30,
+                "canonicalModel": "claude-haiku-5-5",
+            }
+        },
+        **extra,
+    }
+
+
+async def test_claude_code_call_is_isolated_and_priced(claude_cli, monkeypatch):
+    monkeypatch.setattr(settings, "anthropic_effort", "medium")
+    claude_cli.reply = _cli_result('{"claim": true}')
+    cost = CostTracker(max_tokens=None)
+    client = LLMClient(provider="claude-code", model="claude-haiku-5-5")
+    data = await client.generate_json(
+        "A sentence.", system="You grade.", temperature=0.0, cost=cost
+    )
+
+    assert data == {"claim": True}
+    (call,) = claude_cli.calls
+    args = call["args"]
+    assert args[:2] == ["claude", "-p"]
+    flag = lambda name: args[args.index(name) + 1]  # noqa: E731
+    assert flag("--model") == "claude-haiku-5-5"
+    assert flag("--system-prompt") == "You grade."
+    assert flag("--tools") == "" and flag("--setting-sources") == ""
+    assert flag("--effort") == "medium" and flag("--output-format") == "json"
+    assert "--strict-mcp-config" in args and "--no-session-persistence" in args
+    assert "--temperature" not in args
+    # The prompt goes in on stdin, from an empty directory, outside the parent session.
+    assert call["proc"].stdin_data.decode().startswith("A sentence.")
+    assert "CLAUDECODE" not in call["env"]
+    assert not any(Path(call["cwd"]).iterdir())
+    assert (cost.input_tokens, cost.output_tokens) == (1800, 30)
+    assert cost.cost_usd == pytest.approx((1800 * 0.10 + 30 * 0.50) / 1e6)
+
+
+async def test_a_failed_claude_code_call_raises(claude_cli):
+    claude_cli.reply = _cli_result(
+        "Rate limited", is_error=True, subtype="error", api_error_status=429
+    )
+    with pytest.raises(llm_module.ClaudeCodeError, match="429"):
+        await LLMClient(provider="claude-code").generate("x")
+
+
+async def test_non_json_claude_code_output_raises(claude_cli):
+    claude_cli.reply, claude_cli.returncode = b"Not logged in", 1
+    with pytest.raises(llm_module.ClaudeCodeError, match="Not logged in"):
+        await LLMClient(provider="claude-code").generate("x")

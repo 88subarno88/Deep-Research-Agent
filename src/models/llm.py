@@ -1,9 +1,11 @@
 """
 Provider-agnostic LLM client.
 
-Raw httpx against each provider's REST API. Gemini rotates across multiple API
-keys on 429 and backs off when all are limited. Ollama runs a local model.
-Returns a uniform LLMResponse with token counts.
+Raw httpx against Gemini's and Ollama's REST APIs; the official SDK for
+Anthropic, or the Claude Code CLI in headless mode (both used as eval judges).
+Gemini rotates across multiple API keys on 429 and backs off when all are
+limited. Ollama runs a local model. Returns a uniform LLMResponse with token
+counts.
 """
 
 from __future__ import annotations
@@ -13,9 +15,12 @@ import itertools
 import json
 import logging
 import math
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 
+import anthropic
 import httpx
 
 from src.config import settings
@@ -63,6 +68,10 @@ async def _gemini_post(url: str, body: dict, timeout: float, max_rounds: int = 5
 CHARS_PER_TOKEN = 3.2
 
 GEMINI_CONTEXT_TOKENS = 1_048_576
+# Claude Haiku 5.5 and Sonnet 5.5 both read 1M tokens.
+ANTHROPIC_CONTEXT_TOKENS = 1_000_000
+# Room for adaptive thinking plus the reply when no max_tokens is given.
+ANTHROPIC_DEFAULT_MAX_TOKENS = 16_000
 
 
 def estimate_tokens(text: str) -> int:
@@ -108,14 +117,24 @@ def parse_json(text: str) -> dict:
 
 
 class LLMClient:
-    def __init__(self, provider: str | None = None):
+    def __init__(self, provider: str | None = None, model: str | None = None):
         self.provider = provider or settings.primary_provider
+        # The provider's configured model unless one is given (the eval judge
+        # picks its own).
+        self.model = model or {
+            "ollama": settings.ollama_model,
+            "anthropic": settings.anthropic_model,
+            "claude-code": settings.anthropic_model,
+        }.get(self.provider, settings.gemini_model)
+        self._anthropic: anthropic.AsyncAnthropic | None = None
 
     @property
     def context_window(self) -> int:
         """Tokens of prompt plus reply the model can see in one call."""
         if self.provider == "ollama":
             return settings.ollama_num_ctx
+        if self.provider in ("anthropic", "claude-code"):
+            return ANTHROPIC_CONTEXT_TOKENS
         return GEMINI_CONTEXT_TOKENS
 
     async def generate(
@@ -127,7 +146,15 @@ class LLMClient:
         timeout: float = 600.0,
         max_tokens: int | None = None,
     ) -> LLMResponse:
-        """One completion. `max_tokens` caps the reply's length."""
+        """One completion. `max_tokens` caps the reply's length.
+
+        Claude models take no temperature (the API rejects it), so
+        `temperature` is ignored for "anthropic" and "claude-code".
+        """
+        if self.provider == "anthropic":
+            return await self._claude(prompt, system, json_mode, timeout, max_tokens)
+        if self.provider == "claude-code":
+            return await self._claude_code(prompt, system, json_mode, timeout)
         if self.provider == "gemini":
             return await self._gemini(prompt, system, json_mode, temperature, timeout, max_tokens)
         if self.provider == "ollama":
@@ -159,8 +186,7 @@ class LLMClient:
         self, prompt, system, json_mode, temperature, timeout, max_tokens
     ) -> LLMResponse:
         url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.gemini_model}:generateContent"
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         )
         body: dict = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -184,7 +210,7 @@ class LLMClient:
             text=text,
             input_tokens=usage.get("promptTokenCount", 0),
             output_tokens=usage.get("candidatesTokenCount", 0),
-            model=settings.gemini_model,
+            model=self.model,
             provider="gemini",
         )
 
@@ -199,7 +225,7 @@ class LLMClient:
         if max_tokens:
             options["num_predict"] = max_tokens
         body = {
-            "model": settings.ollama_model,
+            "model": self.model,
             "messages": messages,
             "stream": False,
             "options": options,
@@ -228,6 +254,142 @@ class LLMClient:
             text=data.get("message", {}).get("content", ""),
             input_tokens=data.get("prompt_eval_count", 0),
             output_tokens=data.get("eval_count", 0),
-            model=settings.ollama_model,
+            model=self.model,
             provider="ollama",
         )
+
+    def _anthropic_client(self) -> anthropic.AsyncAnthropic:
+        if self._anthropic is None:
+            # No key in settings: the SDK falls back to ANTHROPIC_API_KEY or an
+            # `ant auth login` profile.
+            self._anthropic = anthropic.AsyncAnthropic(
+                api_key=settings.anthropic_api_key or None, max_retries=4
+            )
+        return self._anthropic
+
+    async def _claude(self, prompt, system, json_mode, timeout, max_tokens) -> LLMResponse:
+        if json_mode:
+            prompt += "\n\nRespond with valid JSON only."
+        kwargs: dict = {}
+        if system:
+            kwargs["system"] = system
+        # Adaptive thinking is on by default; effort is set explicitly because
+        # the default differs between models (medium on Haiku 5.5).
+        message = await self._anthropic_client().messages.create(
+            model=self.model,
+            max_tokens=max_tokens or ANTHROPIC_DEFAULT_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"effort": settings.anthropic_effort},
+            timeout=timeout,
+            **kwargs,
+        )
+        if message.stop_reason == "refusal":
+            details = message.stop_details
+            log.warning(
+                "%s declined the request (%s)",
+                self.model,
+                getattr(details, "category", None) if details else None,
+            )
+        elif message.stop_reason == "max_tokens":
+            log.warning("%s hit max_tokens; the reply is cut off", self.model)
+        text = "".join(block.text for block in message.content if block.type == "text")
+        usage = message.usage
+        return LLMResponse(
+            text=text,
+            # Cache reads and writes are input tokens too (none are used here).
+            input_tokens=usage.input_tokens
+            + (usage.cache_read_input_tokens or 0)
+            + (usage.cache_creation_input_tokens or 0),
+            # Includes thinking tokens, which are billed as output.
+            output_tokens=usage.output_tokens,
+            model=self.model,
+            provider="anthropic",
+        )
+
+    async def _claude_code(self, prompt, system, json_mode, timeout) -> LLMResponse:
+        """One headless `claude -p` call, on the user's Claude Code sign-in.
+
+        Nothing but the prompt reaches the model: no tools, MCP servers,
+        settings or hooks, no saved session, and an empty working directory
+        so no project instructions or memory are picked up.
+        """
+        if json_mode:
+            prompt += "\n\nRespond with valid JSON only."
+        args = [
+            "claude", "-p",
+            "--model", self.model,
+            "--output-format", "json",
+            "--effort", settings.anthropic_effort,
+            "--tools", "",
+            "--strict-mcp-config",
+            "--setting-sources", "",
+            "--no-session-persistence",
+        ]  # fmt: skip
+        if system:
+            args += ["--system-prompt", system]
+        # Lets the judge run from inside a Claude Code session too.
+        env = {k: v for k, v in os.environ.items() if k not in _CLAUDE_CODE_SESSION_VARS}
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=_empty_dir(),
+            env=env,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise
+        try:
+            data = json.loads(out)
+        except json.JSONDecodeError:
+            raise ClaudeCodeError(
+                f"claude exited {proc.returncode}: {(err or out).decode()[:300]}"
+            ) from None
+        if data.get("is_error") or proc.returncode:
+            raise ClaudeCodeError(
+                f"claude failed ({data.get('subtype')}, {data.get('api_error_status')}): "
+                f"{str(data.get('result'))[:300]}"
+            )
+        if data.get("stop_reason") == "refusal":
+            log.warning("%s declined the request", self.model)
+
+        # Every model the call used (Claude Code may make small helper calls).
+        usage = data.get("modelUsage") or {}
+        input_tokens = sum(
+            u.get("inputTokens", 0)
+            + u.get("cacheReadInputTokens", 0)
+            + u.get("cacheCreationInputTokens", 0)
+            for u in usage.values()
+        )
+        output_tokens = sum(u.get("outputTokens", 0) for u in usage.values())
+        # The model that actually ran, so its tokens are priced at API list
+        # rates. (On a subscription they aren't billed per token.)
+        ran = max(usage, key=lambda m: usage[m].get("outputTokens", 0)) if usage else self.model
+        return LLMResponse(
+            text=data.get("result") or "",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            model=usage.get(ran, {}).get("canonicalModel", ran),
+            provider="claude-code",
+        )
+
+
+class ClaudeCodeError(RuntimeError):
+    """A headless `claude -p` call that failed."""
+
+
+# Set inside a Claude Code session; a nested `claude -p` refuses to start with them.
+_CLAUDE_CODE_SESSION_VARS = frozenset({"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"})
+
+_empty_cwd: str | None = None
+
+
+def _empty_dir() -> str:
+    global _empty_cwd
+    if _empty_cwd is None:
+        _empty_cwd = tempfile.mkdtemp(prefix="dra-judge-")
+    return _empty_cwd

@@ -16,7 +16,7 @@ chunks first.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.config import settings
@@ -43,6 +43,9 @@ class Report:
     sources: list[str]  # ordered; index i -> citation marker [i+1]
     context_chunks: int = 0  # chunks the synthesizer saw
     dropped_chunks: int = 0  # chunks left out to fit the context window
+    # The chunks the synthesizer saw, in prompt order. A chunk from sources[i]
+    # is what marker [i+1] points at; the eval judges citations against these.
+    context: list[Retrieved] = field(default_factory=list)
 
 
 def _unique_chunks(worker_results) -> list[Retrieved]:
@@ -127,4 +130,10 @@ async def synthesize(query: str, worker_results, llm: LLMClient, cost: CostTrack
         prompt, system=_PROMPT, temperature=0.1, max_tokens=settings.synth_max_output_tokens
     )
     cost.record_llm(resp)
-    return Report(text=resp.text, sources=sources, context_chunks=len(kept), dropped_chunks=dropped)
+    return Report(
+        text=resp.text,
+        sources=sources,
+        context_chunks=len(kept),
+        dropped_chunks=dropped,
+        context=kept,
+    )

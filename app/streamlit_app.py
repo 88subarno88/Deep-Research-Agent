@@ -1,6 +1,5 @@
 import asyncio
 import io
-import json
 import re
 import sys
 from pathlib import Path
@@ -23,13 +22,14 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from evals import compare
+from evals.judge import RESULTS_DIR
 from src.logging_setup import configure_logging
 from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator
 
 configure_logging()
 
 ROOT = Path(__file__).parent.parent
-RESULTS_DIR = ROOT / "evals" / "results"
 
 ACCENT = colors.HexColor("#2563eb")
 DARK = colors.HexColor("#1e293b")
@@ -195,15 +195,25 @@ def markdown_to_pdf(question, md_text, sources):
     return buf.read()
 
 
-def benchmark_pdf(rows):
+def _metric_cell(row, key):
+    value = row[key]
+    if value is None:
+        return "-"
+    fmt = "{:.1f}" if key == "latency_sec" else "{:.2f}"
+    ci = row[f"{key}_ci"]
+    text = fmt.format(value)
+    return f"{text}\n[{fmt.format(ci[0])}, {fmt.format(ci[1])}]" if ci else text
+
+
+def benchmark_pdf(rows, notes):
     S = _pdf_styles()
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
         pagesize=A4,
         title="Benchmark Report",
-        leftMargin=22 * mm,
-        rightMargin=22 * mm,
+        leftMargin=15 * mm,
+        rightMargin=15 * mm,
         topMargin=20 * mm,
         bottomMargin=18 * mm,
     )
@@ -211,56 +221,41 @@ def benchmark_pdf(rows):
         Paragraph("Deep Research Agent — Benchmark", S["title"]),
         HRFlowable(width="100%", thickness=2, color=ACCENT, spaceAfter=10),
         Paragraph(
-            "Three retrieval strategies scored on the same 50-question "
-            "labelled set, using a local qwen2.5:7b model for both the "
-            "agent and the judge.",
+            "Retrieval strategies scored on the same questions. Means over the "
+            "questions each run answered, with 95% bootstrap confidence intervals "
+            "in brackets.",
             S["body"],
         ),
         Spacer(1, 10),
     ]
 
-    header = ["Strategy", "Faith", "Relevance", "Citation", "Halluc.", "Latency(s)"]
-    data = [header]
+    header = ["Strategy", "Errors"] + [
+        f"{title} {'(+)' if up else '(-)'}" for _, title, up in compare.METRICS
+    ]
+    data = [[Paragraph(f"<b>{h}</b>", S["body"]) for h in header]]
     for r in rows:
+        errors = "-" if r["error_rate"] is None else f"{r['error_rate']:.0%}"
         data.append(
-            [
-                str(r["strategy"]),
-                f"{r['faithfulness']:.3f}" if r["faithfulness"] is not None else "-",
-                f"{r['relevance']:.3f}" if r["relevance"] is not None else "-",
-                f"{r['citation']:.2f}" if r["citation"] is not None else "-",
-                f"{r['hallucination']:.3f}" if r["hallucination"] is not None else "-",
-                f"{r['latency_sec']:.0f}" if r["latency_sec"] is not None else "-",
-            ]
+            [r["strategy"], errors] + [_metric_cell(r, key) for key, _, _ in compare.METRICS]
         )
-    tbl = Table(data, hAlign="LEFT")
+    tbl = Table(data, hAlign="LEFT", repeatRows=1)
     tbl.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), ACCENT),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dbeafe")),
                 ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#eef2ff")]),
-                ("FONTSIZE", (0, 0), (-1, -1), 9),
-                ("PADDING", (0, 0), (-1, -1), 6),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("PADDING", (0, 0), (-1, -1), 4),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ]
         )
     )
     story.append(tbl)
-    story.append(Spacer(1, 18))
-    story.append(Paragraph("Findings", S["h2"]))
-    for para in [
-        "Hybrid retrieval (dense + BM25 fused with Reciprocal Rank Fusion) was the "
-        "clear win over the dense-only baseline, raising faithfulness from 0.30 to "
-        "0.47 and cutting the hallucination rate from 0.70 to 0.53, while also "
-        "running slightly faster.",
-        "Adding a cross-encoder reranker did not improve quality on this conceptual "
-        "question set and roughly 2.4x'd the latency — a measured negative result.",
-        "The pipeline runs fully locally at zero API cost; the trade-off is higher "
-        "latency and a noisier 7B judge, so absolute scores are rough but the "
-        "relative comparison across strategies is reliable.",
-    ]:
-        story.append(Paragraph(para, S["body"]))
+    story.append(Spacer(1, 12))
+    story.append(Paragraph("(+) higher is better, (-) lower is better.", S["body"]))
+    for note in notes:
+        story.append(Paragraph(note, S["body"]))
 
     doc.build(story)
     buf.seek(0)
@@ -292,29 +287,21 @@ async def _run_agent(question, provider, strategy):
             await orch.store.close()
 
 
-def _load_rows():
-    rows = []
-    files = sorted(RESULTS_DIR.glob("*.json")) if RESULTS_DIR.exists() else []
-    for f in files:
+def _load_results(judge_slug):
+    """The latest judged result per strategy for one judge, in ladder order."""
+    paths = compare.latest_results(RESULTS_DIR, judge_slug) if RESULTS_DIR.exists() else []
+    results = []
+    for path in paths:
         try:
-            data = json.loads(f.read_text())
-            agg = data.get("aggregate", data)
-            cfg = data.get("config", {})
-            rows.append(
-                {
-                    "file": f.name,
-                    "strategy": cfg.get("strategy", "?"),
-                    "faithfulness": agg.get("mean_faithfulness"),
-                    "relevance": agg.get("mean_answer_relevance"),
-                    "citation": agg.get("mean_citation_accuracy"),
-                    "hallucination": agg.get("mean_hallucination_rate"),
-                    "latency_sec": agg.get("mean_latency_sec"),
-                    "cost_usd": agg.get("total_cost_usd"),
-                }
-            )
-        except Exception as e:
-            st.warning(f"Could not read {f.name}: {e}")
-    return rows
+            results.append(compare.load_result(path))
+        except (KeyError, ValueError) as e:
+            st.warning(f"Could not read {path.name}: {e}")
+    return compare.ladder_order(results)
+
+
+def _judges():
+    files = RESULTS_DIR.glob("*__*.json") if RESULTS_DIR.exists() else []
+    return sorted({f.stem.split("__", 1)[1] for f in files})
 
 
 # UI: Ask a question
@@ -398,21 +385,32 @@ with tab_run:
 
 with tab_evals:
     st.subheader("Benchmark — strategies scored on the labelled set")
-    rows = _load_rows()
-    if not rows:
+    judges = _judges()
+    if not judges:
         st.info(
-            "No results yet. Run: python -m evals.run_eval --strategy hybrid "
-            "--provider ollama --out v3_hybrid.json"
+            "No judged runs yet. Run: python -m evals.run_eval --strategy hybrid "
+            "(or make eval-smoke for a 5-question check). The pre-S5 numbers are "
+            "in evals/results/legacy/."
         )
     else:
-        st.dataframe(rows, use_container_width=True)
-        chart = {r["file"]: r["faithfulness"] for r in rows if r["faithfulness"] is not None}
-        if chart:
-            st.bar_chart(chart)
-        st.caption(
-            "Higher faithfulness/relevance/citation is better; "
-            "lower hallucination/latency is better."
+        judge_slug = st.selectbox(
+            "Judge", judges, help="Scores from different judges aren't comparable."
         )
+        results = _load_results(judge_slug)
+        rows = compare.summary_rows(results)
+        st.dataframe(
+            [
+                {"strategy": r["strategy"], "error rate": r["error_rate"]}
+                | {title: r[key] for key, title, _ in compare.METRICS}
+                for r in rows
+            ],
+            use_container_width=True,
+        )
+        chart = {r["strategy"]: r["correctness"] for r in rows if r["correctness"] is not None}
+        if chart:
+            st.caption("Answer correctness (0-1) per strategy")
+            st.bar_chart(chart)
+        st.markdown(compare.report(results))
 
         st.divider()
         st.write("**Download the benchmark report**")
@@ -420,7 +418,10 @@ with tab_evals:
         with b1:
             st.download_button(
                 "Download PDF",
-                data=benchmark_pdf(rows),
+                data=benchmark_pdf(
+                    rows,
+                    [f"Judge: {judge_slug}."] + [f"{r.label}: run {r.run_id}" for r in results],
+                ),
                 file_name="benchmark_report.pdf",
                 mime="application/pdf",
                 type="primary",

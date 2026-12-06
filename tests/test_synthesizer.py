@@ -150,3 +150,10 @@ def test_citation_rules_come_after_the_passages():
     prompt, _ = _build_prompt("q", [_chunk(1, "https://a.example", "Passage text.")])
     assert prompt.index("Passage text.") < prompt.index("at the end of EVERY sentence")
     assert prompt.rstrip().endswith("say so.")
+
+
+async def test_report_keeps_the_chunks_behind_each_source_number(monkeypatch):
+    monkeypatch.setattr(settings, "ollama_num_ctx", 4096)
+    report = await synthesize("q", _many_workers(), FakeLLM("r"), CostTracker())
+    assert len(report.context) == report.context_chunks
+    assert [c.source_url for c in report.context] == report.sources  # one chunk per source here

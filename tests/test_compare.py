@@ -1,0 +1,203 @@
+"""Comparing judged runs: bootstrap CIs, paired tests, Holm, the README table."""
+
+from __future__ import annotations
+
+import json
+import random
+
+import pytest
+
+from evals import compare as cmp
+
+# ---- statistics on known data ----
+
+
+def test_bootstrap_ci_brackets_the_mean_and_is_reproducible():
+    values = [0.0, 0.25, 0.5, 0.75, 1.0] * 8
+    lo, hi = cmp.bootstrap_ci(values)
+    assert lo < 0.5 < hi
+    assert (lo, hi) == cmp.bootstrap_ci(values)  # fixed seed
+    assert 0.35 < lo and hi < 0.65  # sd ~0.36, n=40 -> half-width ~0.11
+
+
+def test_bootstrap_ci_of_a_constant_is_a_point():
+    assert cmp.bootstrap_ci([0.7] * 10) == pytest.approx((0.7, 0.7))
+
+
+def test_bootstrap_ci_needs_two_values():
+    assert cmp.bootstrap_ci([1.0]) is None and cmp.bootstrap_ci([]) is None
+
+
+def test_bootstrap_ci_narrows_with_more_data():
+    rng = random.Random(1)
+    small = [rng.random() for _ in range(10)]
+    large = [rng.random() for _ in range(200)]
+    width = lambda ci: ci[1] - ci[0]  # noqa: E731
+    assert width(cmp.bootstrap_ci(large)) < width(cmp.bootstrap_ci(small))
+
+
+def test_paired_bootstrap_p():
+    assert cmp.paired_bootstrap_p([0.0] * 10) == 1.0
+    assert cmp.paired_bootstrap_p([0.5] * 10) == pytest.approx(1 / 1001)  # no null resample as far
+    assert cmp.paired_bootstrap_p([0.1, -0.1] * 10) > 0.5
+    assert cmp.paired_bootstrap_p([]) == 1.0
+
+
+def test_average_ranks_share_ties():
+    assert cmp._average_ranks([3.0, 1.0, 3.0, 2.0]) == [3.5, 1.0, 3.5, 2.0]
+
+
+def test_wilcoxon_known_value():
+    # 10 distinct positive differences: W+ = 55, mean 27.5, var 96.25,
+    # z = 27.5 / 9.8107 = 2.803, two-sided p = 0.00506.
+    assert cmp.wilcoxon_p([float(i) for i in range(1, 11)]) == pytest.approx(0.00506, abs=1e-5)
+    assert cmp.wilcoxon_p([0.0, 0.0]) == 1.0
+    assert cmp.wilcoxon_p([1.0, -1.0, 2.0, -2.0]) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_wilcoxon_matches_scipy(seed):
+    stats = pytest.importorskip("scipy.stats")
+    rng = random.Random(seed)
+    # Rubric-like data: many ties and zeros, as in real judge scores.
+    diffs = [rng.choice([-0.5, -0.25, 0, 0, 0.25, 0.25, 0.5, 0.75]) for _ in range(30)]
+    expected = stats.wilcoxon(diffs, zero_method="wilcox", correction=False, method="approx")
+    assert cmp.wilcoxon_p(diffs) == pytest.approx(expected.pvalue, rel=1e-9)
+
+
+def test_holm_known_values():
+    # Sorted p = .01, .02, .03, .04 with m=4: 4*.01=.04, 3*.02=.06, 2*.03=.06, 1*.04=.04 -> .06
+    assert cmp.holm([0.03, 0.01, 0.04, 0.02]) == pytest.approx([0.06, 0.04, 0.06, 0.06])
+    assert cmp.holm([0.5, 0.9]) == [1.0, 1.0]
+    assert cmp.holm([]) == []
+
+
+def test_holm_matches_statsmodels_when_installed():
+    multitest = pytest.importorskip("statsmodels.stats.multitest")
+    p = [0.001, 0.2, 0.013, 0.04, 0.5, 0.0049]
+    expected = multitest.multipletests(p, method="holm")[1]
+    assert cmp.holm(p) == pytest.approx(list(expected))
+
+
+# ---- results ----
+
+
+def _result_file(
+    results_dir, strategy, scores, judge="ollama/fake", judged_at="2026-12-07T10:00:00"
+):
+    """A judge result whose questions score `scores` (None = crashed question)."""
+    questions = [
+        {
+            "id": f"q{i:03d}",
+            "question": "?",
+            "error": "Boom" if s is None else None,
+            "metrics": {}
+            if s is None
+            else {"correctness": s, "faithfulness": s, "latency_sec": 10.0},
+        }
+        for i, s in enumerate(scores)
+    ]
+    errors = sum(s is None for s in scores)
+    data = {
+        "run_id": f"run-{strategy}",
+        "run": {
+            "strategy": strategy,
+            "git": {"commit": "abc", "dirty": False},
+            "dataset": {"sha256": "d"},
+        },
+        "judge": {"spec": judge},
+        "judged_at": judged_at,
+        "aggregate": {"questions": len(scores), "error_rate": errors / len(scores)},
+        "questions": questions,
+    }
+    path = results_dir / f"run-{strategy}-{judged_at[-2:]}__{judge.replace('/', '-')}.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_crashed_questions_are_left_out_of_the_means(tmp_path):
+    result = cmp.load_result(_result_file(tmp_path, "hybrid", [1.0, None, 0.5]))
+    assert result.values["correctness"] == {"q000": 1.0, "q002": 0.5}
+    assert result.error_rate == pytest.approx(1 / 3)
+
+
+def test_the_ladder_compares_consecutive_strategies_on_shared_questions(tmp_path):
+    results = cmp.ladder_order(
+        [
+            cmp.load_result(_result_file(tmp_path, "hybrid", [1.0, 1.0, 1.0, None])),
+            cmp.load_result(_result_file(tmp_path, "closed_book", [0.0, 0.25, 0.0, 0.5])),
+            cmp.load_result(_result_file(tmp_path, "dense_only", [0.5, 0.5, 0.75, 1.0])),
+        ]
+    )
+    assert [r.label for r in results] == ["closed_book", "dense_only", "hybrid"]
+    comparisons = cmp.compare(results)
+    pairs = {(c.a, c.b, c.metric): c for c in comparisons}
+    c = pairs[("dense_only", "hybrid", "correctness")]
+    assert c.n == 3  # hybrid crashed on q003
+    assert c.diff == pytest.approx((0.5 + 0.5 + 0.25) / 3)
+    assert ("closed_book", "hybrid", "correctness") not in pairs
+    # Holm never lowers a p-value.
+    assert all(x.p_wilcoxon_holm >= x.p_wilcoxon for x in comparisons)
+
+
+def test_baseline_compares_everything_with_one_strategy(tmp_path):
+    results = [
+        cmp.load_result(_result_file(tmp_path, s, [0.5, 0.5]))
+        for s in ("closed_book", "dense_only", "hybrid")
+    ]
+    pairs = {(c.a, c.b) for c in cmp.compare(results, baseline="closed_book")}
+    assert pairs == {("closed_book", "dense_only"), ("closed_book", "hybrid")}
+    with pytest.raises(ValueError, match="no result for baseline"):
+        cmp.compare(results, baseline="rerank")
+
+
+def test_latest_result_per_strategy_for_one_judge(tmp_path):
+    _result_file(tmp_path, "hybrid", [0.5], judged_at="2026-12-07T10:00:01")
+    newest = _result_file(tmp_path, "hybrid", [0.5], judged_at="2026-12-07T10:00:02")
+    other_judge = _result_file(tmp_path, "rerank", [0.5], judge="gemini/flash")
+    assert cmp.latest_results(tmp_path, "ollama-fake") == [newest]
+    assert set(cmp.latest_results(tmp_path, None)) == {newest, other_judge}
+
+
+def test_results_from_different_judges_are_refused(tmp_path, capsys):
+    a = _result_file(tmp_path, "hybrid", [0.5])
+    b = _result_file(tmp_path, "rerank", [0.5], judge="gemini/flash")
+    with pytest.raises(SystemExit, match="different judges"):
+        cmp.main([str(a), str(b)])
+
+
+def test_report_and_readme(tmp_path, capsys):
+    a = _result_file(tmp_path, "dense_only", [0.25, 0.5, 0.5, 0.75, None])
+    b = _result_file(tmp_path, "hybrid", [0.75, 0.75, 1.0, 1.0, 1.0])
+    readme = tmp_path / "README.md"
+    readme.write_text(f"# Title\n\nIntro.\n\n{cmp.START}\nold table\n{cmp.END}\n\nAfter.\n")
+
+    results = cmp.ladder_order([cmp.load_result(a), cmp.load_result(b)])
+    text = cmp.report(results)
+    assert "| `dense_only` | 20% of 5 | 0.50 [" in text
+    assert "(n=4)" in text and "(n=5)" in text
+    assert "| `dense_only` → `hybrid` | Correctness | 4 | +0.38 [" in text
+    assert "Judge: `ollama/fake`" in text
+
+    cmp.write_readme(text, readme)
+    content = readme.read_text()
+    assert content.startswith("# Title\n\nIntro.\n\n<!-- results:start -->\n| Strategy")
+    assert "old table" not in content and content.endswith("<!-- results:end -->\n\nAfter.\n")
+    cmp.write_readme(text, readme)  # idempotent
+    assert readme.read_text() == content
+
+
+def test_readme_without_markers_is_refused(tmp_path):
+    readme = tmp_path / "README.md"
+    readme.write_text("# No markers\n")
+    with pytest.raises(ValueError, match="markers"):
+        cmp.write_readme("table", readme)
+
+
+def test_summary_rows_for_the_ui(tmp_path):
+    result = cmp.load_result(_result_file(tmp_path, "hybrid", [0.5, 1.0, None]))
+    (row,) = cmp.summary_rows([result])
+    assert row["strategy"] == "hybrid" and row["error_rate"] == pytest.approx(1 / 3)
+    assert row["correctness"] == 0.75 and row["correctness_n"] == 2
+    assert row["correctness_ci"][0] <= 0.75 <= row["correctness_ci"][1]
+    assert row["citation_recall"] is None and row["citation_recall_n"] == 0

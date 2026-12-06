@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_api_keys: str = ""  # comma-separated extras for rotation
     tavily_api_key: str = ""
+    # Optional: Claude as an eval judge. Without it the SDK also accepts an
+    # `ant auth login` profile.
+    anthropic_api_key: str = ""
 
     # Database (matches the docker-compose Postgres+pgvector service, host port 5433)
     database_url: str = "postgresql://research:research@localhost:5433/research"
@@ -30,6 +33,9 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
+    anthropic_model: str = "claude-haiku-5-5"
+    # Thinking effort for Claude calls: low | medium | high | xhigh | max.
+    anthropic_effort: str = "medium"
     # Context window sent with every Ollama call. Ollama's default (4096) silently
     # drops the start of longer prompts. Measured on an RTX 4050 (6 GB) with
     # qwen2.5:7b: 4096 runs fully on the GPU at ~41 tok/s; 12288 puts 16% of the
