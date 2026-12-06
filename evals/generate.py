@@ -132,6 +132,7 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
     out = {
         "id": row["id"],
         "question": row["question"],
+        "type": row.get("type"),
         "ground_truth": row.get("ground_truth"),
         "must_cite_sources": row.get("must_cite_sources", []),
         "latency_sec": round(latency, 2),
