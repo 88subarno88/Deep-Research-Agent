@@ -38,6 +38,13 @@ model (qwen2.5:7b via Ollama), so the **API cost is effectively zero**.
 
 ## Benchmark
 
+<!-- results:start -->
+_No results from the new eval harness yet. `python -m evals.compare --write-readme`
+fills in this section from judged runs._
+<!-- results:end -->
+
+### Legacy numbers (kept for reference)
+
 All three configurations were scored on the same 50-question labelled set, using
 the same local model (`qwen2.5:7b`) for both the agent and the judge.
 

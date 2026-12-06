@@ -286,7 +286,8 @@ async def judge_question(judge: Judge, row: dict) -> dict:
     result = {"id": row["id"], "question": row["question"], "error": row.get("error")}
     if row.get("error"):
         return result | {"metrics": {}}
-    metrics: dict = {}
+    # Latency is copied from the run so the comparison table can show it.
+    metrics: dict = {"latency_sec": row.get("latency_sec")}
     for metric in METRICS:
         metrics |= await metric(judge, row)
     metrics |= citations(row, metrics.get("sentences") or [])
