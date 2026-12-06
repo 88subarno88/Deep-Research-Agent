@@ -80,6 +80,20 @@ def test_splitting_is_deterministic():
     )
 
 
-def test_cited_numbers():
-    assert cited_numbers("A fact [2, 4] and [1-2].") == [1, 2, 4]
-    assert cited_numbers("No citation.") == []
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("No citations here.", []),
+        ("", []),
+        (None, []),
+        ("RRF fuses rankings [1]. BM25 is sparse [2][1].", [1, 2]),
+        ("Two sources agree [1, 3]; another says [2;4].", [1, 2, 3, 4]),
+        ("A range of sources [2-4] and an en dash [6–7].", [2, 3, 4, 6, 7]),
+        ("Mixed group [1, 3-5].", [1, 3, 4, 5]),
+        ("Double digits [10] and [12].", [10, 12]),
+        ("A typo range [1-9999] stays two markers.", [1, 9999]),
+        ("Not citations: [a], [], [1.5], list[0] is code.", [0]),
+    ],
+)
+def test_cited_numbers(text, expected):
+    assert cited_numbers(text) == expected

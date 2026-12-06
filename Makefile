@@ -4,7 +4,7 @@
 # to use its slimmer environment (see .github/workflows/ci.yml).
 RUN ?= uv run --frozen
 
-.PHONY: check lint test test-integration format
+.PHONY: check lint test test-integration format eval-smoke
 
 ## Lint and unit tests: what CI runs.
 check: lint test
@@ -26,3 +26,14 @@ test-integration:
 format:
 	$(RUN) ruff format .
 	$(RUN) ruff check --fix .
+
+## A live 5-question check of the whole eval: generate, judge, compare. Needs
+## Ollama and the database running. Uses a scratch folder (gitignored) and
+## --allow-dirty, so it never counts as a benchmark.
+SMOKE_DIR := evals/runs/smoke
+eval-smoke:
+	$(RUN) python -m evals.run_eval --strategy closed_book --limit 5 --allow-dirty \
+		--runs-dir $(SMOKE_DIR) --results-dir $(SMOKE_DIR)/results
+	$(RUN) python -m evals.run_eval --strategy hybrid --limit 5 --allow-dirty \
+		--runs-dir $(SMOKE_DIR) --results-dir $(SMOKE_DIR)/results
+	$(RUN) python -m evals.compare --results-dir $(SMOKE_DIR)/results

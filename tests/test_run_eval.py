@@ -1,38 +1,54 @@
-"""The eval runner's command line and aggregation."""
+"""run_eval: generate then judge, from one command."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from evals import judge as judge_module
 from evals import run_eval
+from tests.eval_fixtures import output, write_run
+from tests.fakes import FakeLLM
 
 
-def test_mean_skips_metrics_that_do_not_apply():
-    assert run_eval._mean([0.5, None, 1.0]) == 0.75
-    assert run_eval._mean([None, None]) is None
-    assert run_eval._mean([]) is None
-
-
-def test_cli_offers_exactly_the_real_strategies(monkeypatch):
+async def test_generates_then_judges_the_same_run(tmp_path, monkeypatch):
     seen = {}
 
-    async def fake_run(strategy, provider, out):
-        seen.update(strategy=strategy, provider=provider, out=out)
+    async def fake_generate(strategy, provider, *, limit, allow_dirty, runs_dir):
+        seen.update(strategy=strategy, provider=provider, limit=limit, allow_dirty=allow_dirty)
+        return write_run(runs_dir, "run-x", [output("q1", "An answer.")], strategy)
 
-    monkeypatch.setattr(run_eval, "run_eval", fake_run)
-    monkeypatch.setattr(
-        "sys.argv", ["run_eval", "--strategy", "closed_book", "--provider", "ollama"]
+    monkeypatch.setattr(run_eval, "generate", fake_generate)
+    monkeypatch.setattr(judge_module, "git_state", lambda: {"commit": "c", "dirty": False})
+    judge = run_eval.Judge(
+        "ollama", "fake", FakeLLM({"rating": 5, "claim": False, "supported_by": []})
     )
-    run_eval.main()
+
+    run_id, result = await run_eval.run_eval(
+        "closed_book",
+        "ollama",
+        judge,
+        limit=1,
+        runs_dir=tmp_path / "runs",
+        results_dir=tmp_path / "res",
+    )
+    assert run_id == "run-x" and result == tmp_path / "res" / "run-x__ollama-fake.json"
+    assert json.loads(result.read_text())["aggregate"]["correctness"]["mean"] == 1.0
     assert seen == {
         "strategy": "closed_book",
         "provider": "ollama",
-        "out": "closed_book_ollama.json",
+        "limit": 1,
+        "allow_dirty": False,
     }
 
 
-def test_cli_rejects_the_old_baseline_option(monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["run_eval", "--strategy", "baseline"])
+def test_cli_rejects_the_old_baseline_option(capsys):
     with pytest.raises(SystemExit):
-        run_eval.main()
+        run_eval.main(["--strategy", "baseline"])
     assert "invalid choice: 'baseline'" in capsys.readouterr().err
+
+
+def test_cli_rejects_a_bad_judge_spec():
+    with pytest.raises(SystemExit, match="judge must look like"):
+        run_eval.main(["--judge", "gpt-4"])

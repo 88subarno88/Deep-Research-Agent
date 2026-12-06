@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 
-from evals.metrics import extract_cited_markers
+# A citation marker: [1], [1, 3], [2;4], [2-4], [1, 3-5].
+_MARKER = re.compile(r"\[(\d+(?:\s*[,;\-–]\s*\d+)*)\]")
+_MAX_RANGE = 50  # a range like [1-9999] is a typo, not 9,999 citations
 
 # A line that starts the trailing source list: "Sources", "## References:", "**Sources**".
 _SOURCES_HEADING = re.compile(r"^\s*(#+\s*)?\**\s*(sources|references)\s*\**\s*:?\s*\**\s*$", re.I)
@@ -83,6 +85,18 @@ def split_sentences(answer: str) -> list[str]:
     return [s for line in _lines(answer or "") for s in _split_line(line)]
 
 
-def cited_numbers(sentence: str) -> list[int]:
-    """Source numbers the sentence cites, e.g. [1, 3] -> [1, 3]."""
-    return extract_cited_markers(sentence)
+def cited_numbers(text: str) -> list[int]:
+    """Source numbers cited in the text, sorted and deduplicated.
+
+    Handles single markers [1], grouped markers [1, 2] / [1; 2], and
+    ranges [2-4] / [2–4].
+    """
+    cited: set[int] = set()
+    for group in _MARKER.findall(text or ""):
+        for part in re.split(r"\s*[,;]\s*", group):
+            bounds = [int(n) for n in re.split(r"\s*[-–]\s*", part)]
+            if len(bounds) == 2 and 0 <= bounds[1] - bounds[0] <= _MAX_RANGE:
+                cited.update(range(bounds[0], bounds[1] + 1))
+            else:
+                cited.update(bounds)
+    return sorted(cited)

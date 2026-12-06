@@ -122,7 +122,7 @@ def test_crashed_questions_are_left_out_of_the_means(tmp_path):
 
 
 def test_the_ladder_compares_consecutive_strategies_on_shared_questions(tmp_path):
-    results = cmp._order(
+    results = cmp.ladder_order(
         [
             cmp.load_result(_result_file(tmp_path, "hybrid", [1.0, 1.0, 1.0, None])),
             cmp.load_result(_result_file(tmp_path, "closed_book", [0.0, 0.25, 0.0, 0.5])),
@@ -172,7 +172,7 @@ def test_report_and_readme(tmp_path, capsys):
     readme = tmp_path / "README.md"
     readme.write_text(f"# Title\n\nIntro.\n\n{cmp.START}\nold table\n{cmp.END}\n\nAfter.\n")
 
-    results = cmp._order([cmp.load_result(a), cmp.load_result(b)])
+    results = cmp.ladder_order([cmp.load_result(a), cmp.load_result(b)])
     text = cmp.report(results)
     assert "| `dense_only` | 20% of 5 | 0.50 [" in text
     assert "(n=4)" in text and "(n=5)" in text
@@ -192,3 +192,12 @@ def test_readme_without_markers_is_refused(tmp_path):
     readme.write_text("# No markers\n")
     with pytest.raises(ValueError, match="markers"):
         cmp.write_readme("table", readme)
+
+
+def test_summary_rows_for_the_ui(tmp_path):
+    result = cmp.load_result(_result_file(tmp_path, "hybrid", [0.5, 1.0, None]))
+    (row,) = cmp.summary_rows([result])
+    assert row["strategy"] == "hybrid" and row["error_rate"] == pytest.approx(1 / 3)
+    assert row["correctness"] == 0.75 and row["correctness_n"] == 2
+    assert row["correctness_ci"][0] <= 0.75 <= row["correctness_ci"][1]
+    assert row["citation_recall"] is None and row["citation_recall_n"] == 0

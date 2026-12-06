@@ -213,7 +213,7 @@ def latest_results(results_dir: Path, judge_slug: str | None) -> list[Path]:
     return [p for _, p in newest.values()]
 
 
-def _order(results: list[Result]) -> list[Result]:
+def ladder_order(results: list[Result]) -> list[Result]:
     rank = {s: i for i, s in enumerate(STRATEGIES)}
     return sorted(results, key=lambda r: (rank.get(r.strategy, len(rank)), r.label))
 
@@ -288,6 +288,21 @@ def _cell(values: dict[str, float], key: str) -> str:
 
 def _p(p: float) -> str:
     return "<0.001" if p < 0.001 else f"{p:.3f}"
+
+
+def summary_rows(results: list[Result]) -> list[dict]:
+    """One flat dict per strategy (for a dataframe): mean, CI and n per metric."""
+    rows = []
+    for r in results:
+        row: dict = {"strategy": r.label, "error_rate": r.error_rate, "questions": r.questions}
+        for key, _, _ in METRICS:
+            vals = list(r.values[key].values())
+            ci = bootstrap_ci(vals)
+            row[key] = round(mean(vals), 4) if vals else None
+            row[f"{key}_ci"] = (round(ci[0], 4), round(ci[1], 4)) if ci else None
+            row[f"{key}_n"] = len(vals)
+        rows.append(row)
+    return rows
 
 
 def summary_table(results: list[Result]) -> str:
@@ -375,7 +390,7 @@ def main(argv: list[str] | None = None) -> None:
     paths = args.results or latest_results(args.results_dir, args.judge)
     if not paths:
         sys.exit(f"error: no results in {args.results_dir}")
-    results = _order([load_result(p) for p in paths])
+    results = ladder_order([load_result(p) for p in paths])
     if len({r.judge for r in results}) > 1:
         sys.exit(
             "error: these results come from different judges "

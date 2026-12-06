@@ -65,15 +65,27 @@ relevance, the lowest hallucination, and was actually the fastest of the three.
 
 ## What each metric means (in plain words)
 
-- **Faithfulness** — Of the facts in the answer, how many are actually backed by
-  the sources the system retrieved? High = the model is not making things up.
-- **Answer Relevance** — Does the answer actually respond to the question that
-  was asked? High = on-topic and complete.
-- **Citation Accuracy** — Do the sources the answer cites match the sources we
-  hand-labelled as the correct ones for that question?
-- **Hallucination Rate** — The opposite of faithfulness (1 − faithfulness). The
-  share of claims with no support.
+- **Correctness** (the headline) — How well does the answer match the
+  hand-written reference answer? A judge model rates it 1–5, mapped to 0–1.
+- **Faithfulness** — The answer is split into sentences by code, and each one is
+  checked against only the passages it cites. Faithfulness is the share of
+  factual sentences those passages support. A factual sentence that cites
+  nothing counts as unsupported.
+- **Answers with an unsupported claim** — The share of answers that contain at
+  least one unsupported sentence: how often a reader can't trust the whole
+  answer.
+- **Citation recall** — For questions with hand-labelled required sources: how
+  many of them the answer actually cites.
+- **Citation precision** — Of the (sentence, cited source) pairs, how many have
+  the source supporting the sentence.
+- **Invalid markers** — Citations like `[9]` when there are only 6 sources.
+- **Errors** — Questions where the agent crashed. They are counted, not scored
+  as zero, and the means above cover the questions that succeeded.
 - **Latency** — How long one question takes end to end.
+
+The legacy table above used older metrics (answer relevance, citation accuracy,
+hallucination rate = 1 − faithfulness); see the legacy README for why they were
+replaced.
 
 ---
 
@@ -120,7 +132,7 @@ flowchart TB
     S --> R(["Cited report"])
 
     subgraph EVAL["Evaluation plane (the harness)"]
-        E["Test set then run the whole pipeline then score:<br/>faithfulness, relevance, citation, hallucination, latency<br/>then write results/*.json"]
+        E["generate: run the agent, save answers + cited passages<br/>judge: correctness, per-sentence faithfulness, citations<br/>compare: bootstrap CIs, paired tests"]
     end
 
     R --> E
@@ -156,11 +168,15 @@ flowchart TB
 - A **scraper** (httpx + BeautifulSoup) for normal pages, with a **Jina Reader**
   fallback that rescues pages which block direct scraping.
 
-**4. Evaluation plane — proving it works.**
-- Wraps the whole pipeline. For each question in the test set it runs the agent,
-  then a "judge" model scores the answer on faithfulness and relevance, and a
-  deterministic check scores citation accuracy.
-- Writes everything to a versioned JSON file in `evals/results/`.
+**4. Evaluation plane — proving it works.** Three separate stages
+([ADR 0001](docs/adr/0001-two-stage-eval.md)):
+- **Generate** runs the agent over the test set and saves every answer with the
+  exact passages behind each citation number, plus a manifest of the git
+  commit, settings, models and dataset hash (`evals/runs/<run_id>/`).
+- **Judge** scores a saved run with any judge model, without re-running the
+  agent (`evals/results/<run_id>__<judge>.json`).
+- **Compare** puts strategies side by side with bootstrap confidence intervals
+  and paired significance tests.
 
 ---
 
@@ -178,7 +194,7 @@ flowchart TB
    This is the "corrective RAG" idea.
 5. **Synthesize.** The synthesizer writes the final cited report using only the
    retrieved context.
-6. **Evaluate.** When run through the harness, the answer is scored and saved.
+6. **Evaluate.** When run through the harness, the answer is saved, then judged.
 
 ---
 
@@ -226,9 +242,14 @@ deep-research-agent/
 │
 ├── evals/
 │   ├── dataset.jsonl          # the 50 labelled questions
-│   ├── metrics.py             # faithfulness, relevance, citation accuracy
-│   ├── run_eval.py            # runs the pipeline over the dataset, scores it
-│   └── results/               # versioned scores: v2_rag.json, v3_hybrid.json...
+│   ├── generate.py            # stage 1: run the agent, save outputs + manifest
+│   ├── judge.py               # stage 2: score a saved run with a judge model
+│   ├── claims.py              # answer -> sentences, citation markers (code, not LLM)
+│   ├── citations.py           # citation recall / precision / invalid markers
+│   ├── compare.py             # stage 3: bootstrap CIs, paired tests, README table
+│   ├── run_eval.py            # generate + judge in one command
+│   ├── runs/                  # raw run outputs (gitignored)
+│   └── results/               # judged results; legacy/ holds the pre-S5 files
 │
 ├── app/
 │   └── streamlit_app.py       # simple UI to watch the agent + see eval results
@@ -238,7 +259,9 @@ deep-research-agent/
 │   ├── test_chunker*.py       # chunk size bound (also with the real tokenizer)
 │   ├── test_worker_store.py   # whole pages stored, duplicates skipped
 │   ├── test_retrieval.py      # Reciprocal Rank Fusion, hybrid strategy
-│   ├── test_metrics.py        # citation markers and citation accuracy
+│   ├── test_claims.py         # sentence splitting, citation markers
+│   ├── test_judge.py          # judge metrics with a scripted judge
+│   ├── test_compare.py        # bootstrap, Wilcoxon, Holm on known data
 │   └── integration/           # migrations + store against real pgvector
 │
 ├── docs/adr/                  # architecture decision records
@@ -260,7 +283,9 @@ deep-research-agent/
   - `rerank`: hybrid, then a cross-encoder re-scores the shortlist.
 - **`src/models/llm.py`** — one wrapper that can talk to either Gemini (cloud) or
   Ollama (local), so the rest of the code doesn't care which model is used.
-- **`evals/run_eval.py`** — the measuring stick. Run it to score the system.
+- **`evals/generate.py`, `evals/judge.py`, `evals/compare.py`** — the measuring
+  stick: run the agent once, judge the saved outputs, compare strategies with
+  confidence intervals.
 
 ---
 
@@ -318,14 +343,21 @@ python -m src.orchestrator "What is Reciprocal Rank Fusion?"
 python -m src.orchestrator "What is Reciprocal Rank Fusion?" closed_book
 ```
 
-**6. Run the full benchmark** (one command per strategy; results go to
-`evals/results/<strategy>_<provider>.json`):
+**6. Run the full benchmark.** Each strategy is generated (agent runs, slow) and
+then judged (fast). A run needs a clean git tree, so its manifest's commit hash
+describes the code that ran.
 ```bash
 python -m evals.run_eval --strategy closed_book  # no retrieval: the baseline
 python -m evals.run_eval --strategy dense_only
 python -m evals.run_eval --strategy hybrid
 python -m evals.run_eval --strategy rerank
+python -m evals.compare --write-readme           # tables with CIs into this README
 ```
+To score a saved run with another judge (no agent calls):
+```bash
+python -m evals.judge --run <run_id> --judge gemini/gemini-2.5-flash
+```
+`make eval-smoke` checks the whole loop on 5 questions.
 
 **7. Optional — open the UI:**
 ```bash
@@ -338,6 +370,7 @@ streamlit run app/streamlit_app.py
 make check             # ruff lint + format check + unit tests (what CI runs)
 make test-integration  # tests against real Postgres + pgvector (docker compose up -d first)
 make format            # fix formatting and auto-fixable lint findings
+make eval-smoke        # live: generate, judge and compare 5 questions (Ollama + DB)
 ```
 
 Unit tests run offline in about a second: the LLM, embedder and database are
