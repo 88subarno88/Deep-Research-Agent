@@ -10,6 +10,15 @@ Flow (a corrective-RAG loop):
      carry on alone.
   3. Grade the context; if weak, rewrite the query and retry (bounded).
   4. Return top chunks + sources for the synthesizer.
+
+Modes:
+  live    the loop above (the default)
+  build   building a frozen corpus: always fetch, even when memory already has
+          good matches, so every sub-question's pages end up in the corpus
+  frozen  benchmarking on a frozen corpus: retrieve from memory only. No web,
+          no grading, no rewritten queries, so two strategies see the same
+          corpus and differ only in how they rank it. The corrective loop's
+          pages are in the corpus already: the build ran it.
 """
 
 from __future__ import annotations
@@ -42,6 +51,13 @@ def _warn_once(message: str) -> None:
         log.warning(message)
 
 
+WORKER_MODES = ("live", "build", "frozen")
+
+
+class FetchForbidden(RuntimeError):
+    """Something tried to reach the web in frozen mode."""
+
+
 @dataclass
 class WorkerResult:
     sub_question: str
@@ -49,6 +65,7 @@ class WorkerResult:
     used_memory_only: bool = False
     retries: int = 0
     notes: list[str] = field(default_factory=list)
+    queries: list[str] = field(default_factory=list)  # every query sent to the web
 
 
 class Worker:
@@ -60,31 +77,43 @@ class Worker:
         llm: LLMClient,
         cost: CostTracker,
         retrieval_strategy: str = "hybrid",
+        mode: str = "live",
     ):
+        if mode not in WORKER_MODES:
+            raise ValueError(f"unknown worker mode {mode!r}; expected one of {WORKER_MODES}")
         self.store = store
         self.retriever = retriever
         self.embedder = embedder
         self.llm = llm
         self.cost = cost
         self.strategy = retrieval_strategy
+        self.mode = mode
 
     @trace("worker")
     async def run(self, sub_question: str) -> WorkerResult:
         result = WorkerResult(sub_question=sub_question, chunks=[])
         query = sub_question
 
-        # 1) Memory-first check.
-        memory_hits = await self.retriever.retrieve(query, strategy="dense_only")
-        strong = [c for c in memory_hits.chunks if c.score >= settings.memory_hit_threshold]
-        if len(strong) >= settings.retrieval_k:
+        if self.mode == "frozen":
             result.used_memory_only = True
-            result.notes.append("answered from memory (no web fetch)")
-            full = await self.retriever.retrieve(query, strategy=self.strategy)
-            result.chunks = full.chunks
+            result.chunks = (await self.retriever.retrieve(query, strategy=self.strategy)).chunks
             return result
+
+        # 1) Memory-first check (skipped when building a corpus: every
+        #    sub-question must fetch its own pages).
+        if self.mode == "live":
+            memory_hits = await self.retriever.retrieve(query, strategy="dense_only")
+            strong = [c for c in memory_hits.chunks if c.score >= settings.memory_hit_threshold]
+            if len(strong) >= settings.retrieval_k:
+                result.used_memory_only = True
+                result.notes.append("answered from memory (no web fetch)")
+                full = await self.retriever.retrieve(query, strategy=self.strategy)
+                result.chunks = full.chunks
+                return result
 
         # 2) Fetch what's missing, then 3) grade + corrective retry.
         for attempt in range(settings.max_corrective_retries + 1):
+            result.queries.append(query)
             result.notes.extend(await self._fetch_and_store(query))
             retrieved = await self.retriever.retrieve(query, strategy=self.strategy)
             result.chunks = retrieved.chunks
@@ -108,6 +137,8 @@ class Worker:
         URLs stored within the last REFETCH_AFTER_DAYS are skipped: they're
         already in memory, and re-reading them would only cost time.
         """
+        if self.mode == "frozen":
+            raise FetchForbidden(f"frozen mode must not fetch (query {query!r})")
         notes: list[str] = []
         results = await self._web_search(query, notes)
 
