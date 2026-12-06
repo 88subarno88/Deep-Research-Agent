@@ -2,9 +2,10 @@
 Provider-agnostic LLM client.
 
 Raw httpx against Gemini's and Ollama's REST APIs; the official SDK for
-Anthropic (used as an eval judge). Gemini rotates across multiple API keys on
-429 and backs off when all are limited. Ollama runs a local model. Returns a
-uniform LLMResponse with token counts.
+Anthropic, or the Claude Code CLI in headless mode (both used as eval judges).
+Gemini rotates across multiple API keys on 429 and backs off when all are
+limited. Ollama runs a local model. Returns a uniform LLMResponse with token
+counts.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ import itertools
 import json
 import logging
 import math
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 
 import anthropic
@@ -121,6 +124,7 @@ class LLMClient:
         self.model = model or {
             "ollama": settings.ollama_model,
             "anthropic": settings.anthropic_model,
+            "claude-code": settings.anthropic_model,
         }.get(self.provider, settings.gemini_model)
         self._anthropic: anthropic.AsyncAnthropic | None = None
 
@@ -129,7 +133,7 @@ class LLMClient:
         """Tokens of prompt plus reply the model can see in one call."""
         if self.provider == "ollama":
             return settings.ollama_num_ctx
-        if self.provider == "anthropic":
+        if self.provider in ("anthropic", "claude-code"):
             return ANTHROPIC_CONTEXT_TOKENS
         return GEMINI_CONTEXT_TOKENS
 
@@ -144,11 +148,13 @@ class LLMClient:
     ) -> LLMResponse:
         """One completion. `max_tokens` caps the reply's length.
 
-        Anthropic models take no temperature (the API rejects it), so
-        `temperature` is ignored there.
+        Claude models take no temperature (the API rejects it), so
+        `temperature` is ignored for "anthropic" and "claude-code".
         """
         if self.provider == "anthropic":
             return await self._claude(prompt, system, json_mode, timeout, max_tokens)
+        if self.provider == "claude-code":
+            return await self._claude_code(prompt, system, json_mode, timeout)
         if self.provider == "gemini":
             return await self._gemini(prompt, system, json_mode, temperature, timeout, max_tokens)
         if self.provider == "ollama":
@@ -299,3 +305,91 @@ class LLMClient:
             model=self.model,
             provider="anthropic",
         )
+
+    async def _claude_code(self, prompt, system, json_mode, timeout) -> LLMResponse:
+        """One headless `claude -p` call, on the user's Claude Code sign-in.
+
+        Nothing but the prompt reaches the model: no tools, MCP servers,
+        settings or hooks, no saved session, and an empty working directory
+        so no project instructions or memory are picked up.
+        """
+        if json_mode:
+            prompt += "\n\nRespond with valid JSON only."
+        args = [
+            "claude", "-p",
+            "--model", self.model,
+            "--output-format", "json",
+            "--effort", settings.anthropic_effort,
+            "--tools", "",
+            "--strict-mcp-config",
+            "--setting-sources", "",
+            "--no-session-persistence",
+        ]  # fmt: skip
+        if system:
+            args += ["--system-prompt", system]
+        # Lets the judge run from inside a Claude Code session too.
+        env = {k: v for k, v in os.environ.items() if k not in _CLAUDE_CODE_SESSION_VARS}
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=_empty_dir(),
+            env=env,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise
+        try:
+            data = json.loads(out)
+        except json.JSONDecodeError:
+            raise ClaudeCodeError(
+                f"claude exited {proc.returncode}: {(err or out).decode()[:300]}"
+            ) from None
+        if data.get("is_error") or proc.returncode:
+            raise ClaudeCodeError(
+                f"claude failed ({data.get('subtype')}, {data.get('api_error_status')}): "
+                f"{str(data.get('result'))[:300]}"
+            )
+        if data.get("stop_reason") == "refusal":
+            log.warning("%s declined the request", self.model)
+
+        # Every model the call used (Claude Code may make small helper calls).
+        usage = data.get("modelUsage") or {}
+        input_tokens = sum(
+            u.get("inputTokens", 0)
+            + u.get("cacheReadInputTokens", 0)
+            + u.get("cacheCreationInputTokens", 0)
+            for u in usage.values()
+        )
+        output_tokens = sum(u.get("outputTokens", 0) for u in usage.values())
+        # The model that actually ran, so its tokens are priced at API list
+        # rates. (On a subscription they aren't billed per token.)
+        ran = max(usage, key=lambda m: usage[m].get("outputTokens", 0)) if usage else self.model
+        return LLMResponse(
+            text=data.get("result") or "",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            model=usage.get(ran, {}).get("canonicalModel", ran),
+            provider="claude-code",
+        )
+
+
+class ClaudeCodeError(RuntimeError):
+    """A headless `claude -p` call that failed."""
+
+
+# Set inside a Claude Code session; a nested `claude -p` refuses to start with them.
+_CLAUDE_CODE_SESSION_VARS = frozenset({"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"})
+
+_empty_cwd: str | None = None
+
+
+def _empty_dir() -> str:
+    global _empty_cwd
+    if _empty_cwd is None:
+        _empty_cwd = tempfile.mkdtemp(prefix="dra-judge-")
+    return _empty_cwd

@@ -5,6 +5,10 @@ Local models (anything served by Ollama) cost nothing. Before, every run was
 priced at Gemini's rates, so the "$0.18 per 50 questions" reported for an
 all-local run was made up.
 
+Claude Code ("claude-code") calls are priced at the same API list rates: what
+the tokens would cost through the API. On a Claude subscription they aren't
+billed per token.
+
 A cloud model missing from the table is counted as unpriced (see
 CostTracker.unpriced_calls) instead of being guessed at.
 """

@@ -23,7 +23,8 @@ Metrics:
                   precision of (sentence, source) pairs, invalid markers; see
                   evals/citations.py
 
-Judge calls use temperature 0, except on Anthropic models, whose API takes no
+Judge calls use temperature 0, except on Claude models ("anthropic" through the
+API, "claude-code" through the Claude Code CLI), whose API takes no
 temperature; the result file records which.
 """
 
@@ -56,7 +57,7 @@ RESULTS_DIR = Path(__file__).parent / "results"
 # ---- the judge ----
 
 
-JUDGE_PROVIDERS = ("ollama", "gemini", "anthropic")
+JUDGE_PROVIDERS = ("ollama", "gemini", "anthropic", "claude-code")
 
 
 @dataclass
@@ -71,7 +72,8 @@ class Judge:
 
     @classmethod
     def from_spec(cls, spec: str) -> Judge:
-        """'ollama/qwen2.5:7b', 'gemini/gemini-2.5-flash' or 'anthropic/claude-haiku-5-5'."""
+        """'ollama/qwen2.5:7b', 'gemini/gemini-2.5-flash', 'anthropic/claude-haiku-5-5'
+        (API key) or 'claude-code/claude-haiku-5-5' (your Claude Code sign-in)."""
         provider, sep, model = spec.partition("/")
         if not sep or provider not in JUDGE_PROVIDERS or not model:
             raise ValueError(
@@ -86,8 +88,8 @@ class Judge:
 
     @property
     def temperature(self) -> float | None:
-        """0, or None where the API takes no temperature (Anthropic)."""
-        return None if self.provider == "anthropic" else 0.0
+        """0, or None where the API takes no temperature (Claude)."""
+        return None if self.provider in ("anthropic", "claude-code") else 0.0
 
     @property
     def slug(self) -> str:
@@ -375,7 +377,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument(
         "--judge",
         default=f"ollama/{settings.ollama_model}",
-        help="provider/model, e.g. ollama/qwen2.5:7b or anthropic/claude-haiku-5-5",
+        help="provider/model, e.g. ollama/qwen2.5:7b, anthropic/claude-haiku-5-5 "
+        "or claude-code/claude-haiku-5-5",
     )
     ap.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = ap.parse_args(argv)

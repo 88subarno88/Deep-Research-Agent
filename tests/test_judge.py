@@ -32,6 +32,9 @@ def test_a_claude_judge_records_that_it_has_no_temperature():
     assert judge.slug == "anthropic-claude-haiku-5-5"
     assert judge.temperature is None
     assert Judge.from_spec("ollama/qwen2.5:7b").temperature == 0.0
+    cc = Judge.from_spec("claude-code/claude-haiku-5-5")
+    assert cc.llm.provider == "claude-code" and cc.temperature is None
+    assert cc.slug == "claude-code-claude-haiku-5-5"
 
 
 @pytest.mark.parametrize("spec", ["qwen2.5:7b", "openai/gpt", "ollama/", "/m"])

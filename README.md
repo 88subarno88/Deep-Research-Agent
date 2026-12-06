@@ -358,7 +358,9 @@ To score a saved run with another judge (no agent calls):
 ```bash
 python -m evals.judge --run <run_id> --judge anthropic/claude-haiku-5-5
 ```
-A Claude judge needs `ANTHROPIC_API_KEY` in `.env` (or `ant auth login`).
+A Claude judge needs `ANTHROPIC_API_KEY` in `.env` (or `ant auth login`). With
+`--judge claude-code/claude-haiku-5-5` it runs through your Claude Code sign-in
+instead (headless `claude -p`, with no tools, settings or project files).
 `make eval-smoke` checks the whole loop on 5 questions.
 
 **7. Optional — open the UI:**

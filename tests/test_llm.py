@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -279,3 +280,98 @@ def test_claude_defaults():
 
 def test_sonnet_is_priced():
     assert call_cost_usd("anthropic", "claude-sonnet-5-5", 1_000_000, 1_000_000) == 12.0
+
+
+# ---- Claude Code CLI (headless `claude -p` as an eval judge) ----
+
+
+class FakeProcess:
+    def __init__(self, stdout: bytes, returncode: int = 0):
+        self.stdout, self.returncode = stdout, returncode
+        self.stdin_data = b""
+
+    async def communicate(self, data):
+        self.stdin_data = data
+        return self.stdout, b""
+
+
+@pytest.fixture
+def claude_cli(monkeypatch):
+    """Replaces the `claude` subprocess; set .reply to the JSON it prints."""
+
+    class CLI:
+        reply: dict | bytes = {}
+        returncode = 0
+        calls: list[dict] = []
+
+    async def fake_exec(*args, **kwargs):
+        out = CLI.reply if isinstance(CLI.reply, bytes) else json.dumps(CLI.reply).encode()
+        proc = FakeProcess(out, CLI.returncode)
+        CLI.calls.append({"args": list(args), "proc": proc, **kwargs})
+        return proc
+
+    monkeypatch.setattr(llm_module.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    return CLI
+
+
+def _cli_result(text, **extra):
+    return {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "stop_reason": "end_turn",
+        "result": text,
+        "modelUsage": {
+            "claude-haiku-5-5": {
+                "inputTokens": 1200,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 600,
+                "outputTokens": 30,
+                "canonicalModel": "claude-haiku-5-5",
+            }
+        },
+        **extra,
+    }
+
+
+async def test_claude_code_call_is_isolated_and_priced(claude_cli, monkeypatch):
+    monkeypatch.setattr(settings, "anthropic_effort", "medium")
+    claude_cli.reply = _cli_result('{"claim": true}')
+    cost = CostTracker(max_tokens=None)
+    client = LLMClient(provider="claude-code", model="claude-haiku-5-5")
+    data = await client.generate_json(
+        "A sentence.", system="You grade.", temperature=0.0, cost=cost
+    )
+
+    assert data == {"claim": True}
+    (call,) = claude_cli.calls
+    args = call["args"]
+    assert args[:2] == ["claude", "-p"]
+    flag = lambda name: args[args.index(name) + 1]  # noqa: E731
+    assert flag("--model") == "claude-haiku-5-5"
+    assert flag("--system-prompt") == "You grade."
+    assert flag("--tools") == "" and flag("--setting-sources") == ""
+    assert flag("--effort") == "medium" and flag("--output-format") == "json"
+    assert "--strict-mcp-config" in args and "--no-session-persistence" in args
+    assert "--temperature" not in args
+    # The prompt goes in on stdin, from an empty directory, outside the parent session.
+    assert call["proc"].stdin_data.decode().startswith("A sentence.")
+    assert "CLAUDECODE" not in call["env"]
+    assert not any(Path(call["cwd"]).iterdir())
+    assert (cost.input_tokens, cost.output_tokens) == (1800, 30)
+    assert cost.cost_usd == pytest.approx((1800 * 0.10 + 30 * 0.50) / 1e6)
+
+
+async def test_a_failed_claude_code_call_raises(claude_cli):
+    claude_cli.reply = _cli_result(
+        "Rate limited", is_error=True, subtype="error", api_error_status=429
+    )
+    with pytest.raises(llm_module.ClaudeCodeError, match="429"):
+        await LLMClient(provider="claude-code").generate("x")
+
+
+async def test_non_json_claude_code_output_raises(claude_cli):
+    claude_cli.reply, claude_cli.returncode = b"Not logged in", 1
+    with pytest.raises(llm_module.ClaudeCodeError, match="Not logged in"):
+        await LLMClient(provider="claude-code").generate("x")
