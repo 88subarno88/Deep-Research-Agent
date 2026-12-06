@@ -96,6 +96,7 @@ async def test_outputs_keep_the_passages_behind_each_source_number(tmp_path, dat
     row = rows["q001"]
     assert row["answer"].startswith("RRF fuses rankings [1].")
     assert row["ground_truth"] == "Rank fusion."
+    assert row["type"] is None  # the fixture rows have no type; the real dataset does
     assert [(s["n"], s["url"]) for s in row["sources"]] == [
         (1, "https://a.example"),
         (2, "https://b.example"),

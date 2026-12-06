@@ -9,9 +9,9 @@ answer with citations, and then **scores its own answers** against a labelled
 test set so the quality is a real measured number, not a guess.
 
 The point of this project is not just "it works." The point is that it is run as
-an experiment: several retrieval strategies are each scored on the same 50
-questions, and the results are compared in a table so you can see what each
-upgrade actually bought.
+an experiment: several retrieval strategies are each scored on the same 78
+questions ([datasheet](evals/DATASHEET.md)), and the results are compared in a
+table so you can see what each upgrade actually bought.
 
 ---
 
@@ -241,7 +241,7 @@ deep-research-agent/
 │   │   └── scrape.py          # web scraper with Jina Reader fallback
 │
 ├── evals/
-│   ├── dataset.jsonl          # the 50 labelled questions
+│   ├── dataset.jsonl          # 78 labelled questions, 4 types (DATASHEET.md)
 │   ├── generate.py            # stage 1: run the agent, save outputs + manifest
 │   ├── judge.py               # stage 2: score a saved run with a judge model
 │   ├── claims.py              # answer -> sentences, citation markers (code, not LLM)
