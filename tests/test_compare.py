@@ -83,7 +83,12 @@ def test_holm_matches_statsmodels_when_installed():
 
 
 def _result_file(
-    results_dir, strategy, scores, judge="ollama/fake", judged_at="2026-12-07T10:00:00"
+    results_dir,
+    strategy,
+    scores,
+    judge="ollama/fake",
+    judged_at="2026-12-07T10:00:00",
+    corpus="v1",
 ):
     """A judge result whose questions score `scores` (None = crashed question)."""
     questions = [
@@ -104,6 +109,7 @@ def _result_file(
             "strategy": strategy,
             "git": {"commit": "abc", "dirty": False},
             "dataset": {"sha256": "d"},
+            "corpus": {"version": corpus},
         },
         "judge": {"spec": judge},
         "judged_at": judged_at,
@@ -166,6 +172,13 @@ def test_results_from_different_judges_are_refused(tmp_path, capsys):
         cmp.main([str(a), str(b)])
 
 
+def test_results_from_different_corpora_are_refused(tmp_path):
+    a = _result_file(tmp_path, "hybrid", [0.5])
+    b = _result_file(tmp_path, "rerank", [0.5], corpus=None)
+    with pytest.raises(SystemExit, match=r"different corpora \(live, v1\)"):
+        cmp.main([str(a), str(b)])
+
+
 def test_report_and_readme(tmp_path, capsys):
     a = _result_file(tmp_path, "dense_only", [0.25, 0.5, 0.5, 0.75, None])
     b = _result_file(tmp_path, "hybrid", [0.75, 0.75, 1.0, 1.0, 1.0])
@@ -177,7 +190,7 @@ def test_report_and_readme(tmp_path, capsys):
     assert "| `dense_only` | 20% of 5 | 0.50 [" in text
     assert "(n=4)" in text and "(n=5)" in text
     assert "| `dense_only` → `hybrid` | Correctness | 4 | +0.38 [" in text
-    assert "Judge: `ollama/fake`" in text
+    assert "Judge: `ollama/fake`" in text and "Corpus: frozen `v1`." in text
 
     cmp.write_readme(text, readme)
     content = readme.read_text()

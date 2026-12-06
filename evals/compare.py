@@ -5,8 +5,8 @@ Stage 3 of the eval: compare judged runs, with uncertainty.
                             [--baseline closed_book] [--write-readme]
 
 With no files, takes the latest result per strategy in evals/results/. All
-results must come from the same judge: scores from different judges aren't
-comparable.
+results must come from the same judge and read the same corpus: scores from
+different judges, or from runs on different corpora, aren't comparable.
 
 Prints two tables:
 
@@ -164,6 +164,7 @@ class Result:
     commit: str | None
     dirty: bool
     dataset_sha256: str | None
+    corpus: str | None  # frozen corpus version; None for live runs
     error_rate: float | None
     questions: int
     values: dict[str, dict[str, float]]  # metric -> question id -> value
@@ -193,6 +194,7 @@ def load_result(path: Path) -> Result:
         commit=git.get("commit"),
         dirty=bool(git.get("dirty")),
         dataset_sha256=run.get("dataset", {}).get("sha256"),
+        corpus=(run.get("corpus") or {}).get("version"),
         error_rate=data["aggregate"].get("error_rate"),
         questions=data["aggregate"].get("questions", len(data["questions"])),
         values=values,
@@ -356,7 +358,12 @@ def report(results: list[Result], baseline: str | None = None) -> str:
             "Δ is the second strategy minus the first, on the questions both answered. "
             f"p-values are Holm-corrected over all {len(comparisons)} tests in this table.",
         ]
-    notes = [f"Judge: `{next(iter(judges))}`."]
+    corpora = {r.corpus for r in results}
+    corpus = next(iter(corpora)) if len(corpora) == 1 else None
+    notes = [
+        f"Judge: `{next(iter(judges))}`.",
+        f"Corpus: frozen `{corpus}`." if corpus else "Corpus: live memory (not a benchmark).",
+    ]
     notes += [
         f"`{r.label}`: run `{r.run_id}`" + (" (dirty tree)" if r.dirty else "") for r in results
     ]
@@ -395,6 +402,12 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(
             "error: these results come from different judges "
             f"({', '.join(sorted({r.judge for r in results}))}); pick one with --judge"
+        )
+    if len({r.corpus for r in results}) > 1:
+        names = sorted(str(r.corpus or "live") for r in results)
+        sys.exit(
+            f"error: these runs read different corpora ({', '.join(names)}); "
+            "a table must not mix them"
         )
     if len({r.label for r in results}) < len(results):
         sys.exit("error: two results for the same strategy; pass the files explicitly")

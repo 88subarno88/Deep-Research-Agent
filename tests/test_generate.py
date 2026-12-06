@@ -72,7 +72,7 @@ async def _generate(tmp_path, dataset, stub=None, **kw):
         "ollama",
         dataset_path=dataset,
         runs_dir=tmp_path / "runs",
-        make_orchestrator=lambda s, p: stub,
+        make_orchestrator=lambda *args: stub,
         **kw,
     )
     return run_dir, stub

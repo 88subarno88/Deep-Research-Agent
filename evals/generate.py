@@ -17,6 +17,12 @@ the agent again, so changing or calibrating the judge costs minutes, not hours.
 A run needs a clean git tree, so the manifest's commit hash really describes
 the code; --allow-dirty overrides that and is recorded. --resume continues an
 interrupted run, skipping questions it already has.
+
+--corpus v1 runs on a frozen corpus (see evals/corpus.py): the agent reads
+only that corpus's database, never the web, and uses the plans saved when the
+corpus was built. The database is checked against the corpus manifest first.
+Without --corpus the agent runs live, fetching into the default memory, and
+the manifest says so; such runs aren't benchmarks.
 """
 
 from __future__ import annotations
@@ -35,9 +41,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from evals import corpus as corpora
+from evals.corpus import CORPUS_DIR, CorpusError
 from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
 from src.config import settings
 from src.logging_setup import configure_logging
+from src.memory.store import MemoryStore
 from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator, RunResult
 
 log = logging.getLogger(__name__)
@@ -94,7 +103,7 @@ def build_manifest(
     limit: int | None,
     git: dict,
     allow_dirty: bool,
-    chunk_count: int | None,
+    corpus: dict,
 ) -> dict:
     return {
         "run_id": run_id,
@@ -113,9 +122,7 @@ def build_manifest(
             "questions": n_questions,
             "limit": limit,
         },
-        # The corpus gets a version when S7 freezes it; until then memory grows
-        # during a run, so both counts are recorded.
-        "corpus": {"version": None, "chunks_at_start": chunk_count, "chunks_at_end": None},
+        "corpus": corpus,
         "settings": redacted_settings(),
         "environment": {
             "python": platform.python_version(),
@@ -189,10 +196,16 @@ async def generate(
     resume: str | None = None,
     dataset_path: Path = DATASET_PATH,
     runs_dir: Path = RUNS_DIR,
-    make_orchestrator: Callable[[str, str], Orchestrator] | None = None,
+    corpus: str | None = None,
+    corpus_dir: Path = CORPUS_DIR,
+    make_orchestrator: Callable[..., Orchestrator] | None = None,
     git: dict | None = None,
 ) -> Path:
-    """Run the agent on the dataset; return the run directory."""
+    """Run the agent on the dataset; return the run directory.
+
+    make_orchestrator(strategy, provider, store, plans) replaces the real
+    orchestrator in tests; store and plans are None for a live run.
+    """
     git = git if git is not None else git_state()
     if git["dirty"] and not allow_dirty:
         raise DirtyTreeError(
@@ -201,12 +214,24 @@ async def generate(
         )
 
     rows = load_dataset(dataset_path)[:limit]
-    make_orchestrator = make_orchestrator or (
-        lambda s, p: Orchestrator(provider=p, retrieval_strategy=s)
-    )
-    orch = make_orchestrator(strategy, provider)
+    store, plans, corpus_manifest = None, None, None
+    if corpus:
+        corpus_manifest = corpora.load_manifest(corpus, corpus_dir)
+        if corpus_manifest["dataset"]["sha256"] != dataset_sha256(dataset_path):
+            raise CorpusError(
+                f"corpus {corpus} was built for another version of the dataset, so its "
+                "saved plans don't match these questions"
+            )
+        plans = corpora.load_plans(corpus, corpus_dir)
+        unplanned = [r["id"] for r in rows if r["question"] not in plans]
+        if unplanned:
+            raise CorpusError(f"corpus {corpus} has no saved plan for {', '.join(unplanned)}")
+        if strategy != "closed_book":
+            store = MemoryStore(corpora.database_url(corpus))
+    make_orchestrator = make_orchestrator or _orchestrator
+    orch = make_orchestrator(strategy, provider, store, plans)
     await orch.setup()
-    chunk_count = None if orch.closed_book else await orch.store.count_chunks()
+    corpus_info = await _corpus_info(orch, corpus, corpus_manifest)
 
     if resume:
         run_dir = runs_dir / resume
@@ -215,6 +240,8 @@ async def generate(
             raise ValueError(f"run {resume} used {manifest['strategy']}/{manifest['provider']}")
         if manifest["git"]["commit"] != git["commit"]:
             raise ValueError(f"run {resume} was made at commit {manifest['git']['commit'][:7]}")
+        if manifest["corpus"].get("version") != corpus:
+            raise ValueError(f"run {resume} used corpus {manifest['corpus'].get('version')}")
     else:
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         run_id = f"{stamp}-{strategy}-{provider}-{git['commit'][:7]}"
@@ -229,7 +256,7 @@ async def generate(
             limit,
             git,
             allow_dirty,
-            chunk_count,
+            corpus_info,
         )
         _write_manifest(run_dir, manifest)
 
@@ -269,6 +296,31 @@ async def generate(
     return run_dir
 
 
+def _orchestrator(strategy, provider, store, plans) -> Orchestrator:
+    if store is None and plans is None:
+        return Orchestrator(provider=provider, retrieval_strategy=strategy)
+    return Orchestrator(
+        store, provider=provider, retrieval_strategy=strategy, mode="frozen", plans=plans
+    )
+
+
+async def _corpus_info(orch: Orchestrator, version: str | None, manifest: dict | None) -> dict:
+    """What the run reads from: a checked frozen corpus, or live memory."""
+    if version is None:
+        # Live memory grows during the run, so both counts are recorded.
+        chunks = None if orch.closed_book else await orch.store.count_chunks()
+        return {"version": None, "chunks_at_start": chunks, "chunks_at_end": None}
+    info = {
+        "version": version,
+        "chunk_fingerprint": manifest["chunk_fingerprint"],
+        "plans_sha256": manifest["plans"]["sha256"],
+    }
+    if orch.closed_book:  # reads nothing, but belongs with the corpus's runs
+        return info | {"chunks_at_start": None, "chunks_at_end": None}
+    stats = await corpora.verify(orch.store, manifest)
+    return info | {"chunks_at_start": stats["chunks"], "chunks_at_end": None}
+
+
 def _write_manifest(run_dir: Path, manifest: dict) -> None:
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
@@ -280,6 +332,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--limit", type=int, help="only the first N questions")
     ap.add_argument("--allow-dirty", action="store_true", help="run with uncommitted changes")
     ap.add_argument("--resume", metavar="RUN_ID", help="continue an interrupted run")
+    ap.add_argument("--corpus", metavar="VERSION", help="run on a frozen corpus, e.g. v1")
     args = ap.parse_args(argv)
     configure_logging()
     try:
@@ -290,9 +343,10 @@ def main(argv: list[str] | None = None) -> None:
                 limit=args.limit,
                 allow_dirty=args.allow_dirty,
                 resume=args.resume,
+                corpus=args.corpus,
             )
         )
-    except DirtyTreeError as exc:
+    except (DirtyTreeError, CorpusError) as exc:
         sys.exit(f"error: {exc}")
     print(run_dir.name)
 

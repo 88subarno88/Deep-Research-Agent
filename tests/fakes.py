@@ -203,6 +203,19 @@ class FakeStore:
     async def count_chunks(self) -> int:
         return len(self.chunks)
 
+    async def corpus_stats(self) -> dict:
+        """Same counts and fingerprint formula as MemoryStore.corpus_stats."""
+        md5 = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
+        parts = [
+            f"{c['id']}:{md5(c['content'])}" for c in sorted(self.chunks, key=lambda c: c["id"])
+        ]
+        return {
+            "sources": len(self.sources),
+            "documents": len(self.documents),
+            "chunks": len(self.chunks),
+            "chunk_fingerprint": md5(",".join(parts)),
+        }
+
 
 def subword_tokens(text: str) -> int:
     """A stand-in tokenizer count: every 1-4 letter/digit run and every
