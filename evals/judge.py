@@ -380,6 +380,7 @@ def main(argv: list[str] | None = None) -> None:
         help="provider/model, e.g. ollama/qwen2.5:7b, anthropic/claude-haiku-5-5 "
         "or claude-code/claude-haiku-5-5",
     )
+    ap.add_argument("--runs-dir", type=Path, default=RUNS_DIR)
     ap.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = ap.parse_args(argv)
     configure_logging()
@@ -387,7 +388,9 @@ def main(argv: list[str] | None = None) -> None:
         judge = Judge.from_spec(args.judge)
     except ValueError as exc:
         sys.exit(f"error: {exc}")
-    out = asyncio.run(judge_run(args.run, judge, results_dir=args.results_dir))
+    out = asyncio.run(
+        judge_run(args.run, judge, runs_dir=args.runs_dir, results_dir=args.results_dir)
+    )
     print(out)
 
 
