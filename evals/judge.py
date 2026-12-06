@@ -1,0 +1,230 @@
+"""
+Stage 2 of the eval: score a saved run with a judge model.
+
+    python -m evals.judge --run <run_id> [--judge ollama/qwen2.5:7b]
+
+reads evals/runs/<run_id>/ (written by evals/generate.py) and writes
+evals/results/<run_id>__<judge>.json with per-question metrics, their means,
+the judge's identity and its token cost. It never calls the agent, so the same
+run can be re-judged with another model in minutes.
+
+Questions whose generation failed are not scored 0: they're counted in
+error_rate, and every mean is taken over the questions that succeeded. A judge
+reply that can't be parsed leaves that one metric empty (null) for that
+question and is counted in judge_failures.
+
+Judge calls use temperature 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import re
+import sys
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from statistics import mean
+
+from evals.generate import RUNS_DIR, git_state, read_outputs
+from src.config import settings
+from src.logging_setup import configure_logging
+from src.models.llm import JSONParseError, LLMClient
+from src.observability import CostTracker
+
+log = logging.getLogger(__name__)
+
+RESULTS_DIR = Path(__file__).parent / "results"
+
+
+# ---- the judge ----
+
+
+@dataclass
+class Judge:
+    """A judge model and the running cost of its calls (no token budget)."""
+
+    provider: str
+    model: str
+    llm: LLMClient
+    cost: CostTracker = field(default_factory=lambda: CostTracker(max_tokens=None))
+    failures: int = 0
+
+    @classmethod
+    def from_spec(cls, spec: str) -> Judge:
+        """'ollama/qwen2.5:7b' or 'gemini/gemini-2.5-flash'."""
+        provider, sep, model = spec.partition("/")
+        if not sep or provider not in ("ollama", "gemini") or not model:
+            raise ValueError(f"judge must look like 'ollama/<model>' or 'gemini/<model>': {spec!r}")
+        return cls(provider, model, LLMClient(provider=provider, model=model))
+
+    @property
+    def spec(self) -> str:
+        return f"{self.provider}/{self.model}"
+
+    @property
+    def slug(self) -> str:
+        """The spec as a file-name-safe string."""
+        return re.sub(r"[^A-Za-z0-9.]+", "-", self.spec).strip("-")
+
+    async def ask(self, prompt: str, system: str) -> dict | None:
+        """One JSON judgment at temperature 0, or None if the reply was unusable."""
+        try:
+            return await self.llm.generate_json(
+                prompt, system=system, temperature=0.0, cost=self.cost
+            )
+        except JSONParseError as exc:
+            self.failures += 1
+            log.warning("judge reply unusable: %s", exc)
+            return None
+
+
+# ---- answer correctness ----
+
+CORRECTNESS_SYSTEM = """You grade a CANDIDATE answer against a REFERENCE answer to a QUESTION.
+
+Rate how correct and complete the candidate is compared with the reference:
+5 = all key points of the reference, nothing that contradicts it
+4 = the main points, with minor omissions
+3 = partly correct: misses important points, or has a minor error
+2 = mostly wrong or very incomplete, with something relevant
+1 = wrong, contradicts the reference, off-topic, or no answer
+
+Rules:
+- Judge meaning, not wording. Extra correct detail is fine.
+- A claim that contradicts the reference counts against the candidate.
+- "The sources don't cover this" is 1, unless the reference says the question
+  can't be answered, in which case it is 5.
+
+Return ONLY JSON: {"rating": <1-5>, "reason": "<one sentence>"}"""
+
+
+async def answer_correctness(judge: Judge, row: dict) -> dict:
+    """Rating 1-5 against the ground truth, mapped to a 0-1 score."""
+    if not row["answer"].strip():
+        return {"correctness": 0.0, "correctness_rating": 1, "correctness_reason": "no answer"}
+    prompt = (
+        f"QUESTION: {row['question']}\n\n"
+        f"REFERENCE: {row['ground_truth']}\n\n"
+        f"CANDIDATE: {row['answer']}"
+    )
+    reply = await judge.ask(prompt, CORRECTNESS_SYSTEM)
+    rating = reply.get("rating") if reply else None
+    if isinstance(rating, str) and rating.strip().isdigit():
+        rating = int(rating)
+    if not isinstance(rating, int) or isinstance(rating, bool) or not 1 <= rating <= 5:
+        if reply is not None:
+            judge.failures += 1
+            log.warning("correctness rating out of range: %r", reply)
+        return {"correctness": None, "correctness_rating": None, "correctness_reason": None}
+    return {
+        "correctness": (rating - 1) / 4,
+        "correctness_rating": rating,
+        "correctness_reason": str(reply.get("reason", "")),
+    }
+
+
+# ---- one question, one run ----
+
+# The metric functions applied to every successful question, in order. Each
+# returns a dict of named values; None means "not applicable" or "judge failed".
+METRICS = [answer_correctness]
+
+
+async def judge_question(judge: Judge, row: dict) -> dict:
+    result = {"id": row["id"], "question": row["question"], "error": row.get("error")}
+    if row.get("error"):
+        return result | {"metrics": {}}
+    metrics: dict = {}
+    for metric in METRICS:
+        metrics |= await metric(judge, row)
+    return result | {"metrics": metrics}
+
+
+def aggregate(questions: list[dict]) -> dict:
+    """Means over the questions that succeeded; failures are only counted."""
+    ok = [q for q in questions if not q["error"]]
+    out: dict = {
+        "questions": len(questions),
+        "errors": len(questions) - len(ok),
+        "error_rate": round((len(questions) - len(ok)) / len(questions), 4) if questions else None,
+    }
+    names = sorted({k for q in ok for k, v in q["metrics"].items() if _is_number(v)})
+    for name in names:
+        values = [q["metrics"].get(name) for q in ok]
+        present = [v for v in values if _is_number(v)]
+        out[name] = {"mean": round(mean(present), 4), "n": len(present)}
+    return out
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool)
+
+
+async def judge_run(
+    run_id: str,
+    judge: Judge,
+    *,
+    runs_dir: Path = RUNS_DIR,
+    results_dir: Path = RESULTS_DIR,
+) -> Path:
+    run_dir = runs_dir / run_id
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    rows = sorted(read_outputs(run_dir), key=lambda r: r["id"])
+    if not rows:
+        raise ValueError(f"run {run_id} has no outputs")
+
+    sem = asyncio.Semaphore(settings.eval_concurrency)
+
+    async def one(row: dict) -> dict:
+        async with sem:
+            log.info("judging %s", row["id"])
+            return await judge_question(judge, row)
+
+    questions = await asyncio.gather(*(one(r) for r in rows))
+    result = {
+        "run_id": run_id,
+        "run": manifest,
+        "judge": {
+            "spec": judge.spec,
+            "provider": judge.provider,
+            "model": judge.model,
+            "temperature": 0.0,
+            "cost": judge.cost.summary(),
+            "failures": judge.failures,
+        },
+        "judged_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "judge_code_commit": git_state()["commit"],
+        "aggregate": aggregate(questions),
+        "questions": questions,
+    }
+    results_dir.mkdir(parents=True, exist_ok=True)
+    out = results_dir / f"{run_id}__{judge.slug}.json"
+    out.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+    return out
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--run", required=True, metavar="RUN_ID", help="a directory in evals/runs/")
+    ap.add_argument(
+        "--judge",
+        default=f"ollama/{settings.ollama_model}",
+        help="provider/model, e.g. ollama/qwen2.5:7b or gemini/gemini-2.5-flash",
+    )
+    ap.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
+    args = ap.parse_args(argv)
+    configure_logging()
+    try:
+        judge = Judge.from_spec(args.judge)
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
+    out = asyncio.run(judge_run(args.run, judge, results_dir=args.results_dir))
+    print(out)
+
+
+if __name__ == "__main__":
+    main()

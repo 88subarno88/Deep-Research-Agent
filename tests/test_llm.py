@@ -191,3 +191,15 @@ def test_token_estimate_is_on_the_high_side():
     # The estimate must never be lower than the real count.
     text = "x" * 3600  # 1,000 tokens at the densest measured rate
     assert estimate_tokens(text) >= 1000
+
+
+async def test_an_explicit_model_is_sent_and_priced(ollama_requests):
+    client = LLMClient(provider="ollama", model="llama3.1:8b")
+    resp = await client.generate("hi")
+    assert ollama_requests[0]["model"] == "llama3.1:8b"
+    assert resp.model == "llama3.1:8b"
+
+
+def test_the_configured_model_is_the_default():
+    assert LLMClient(provider="ollama").model == settings.ollama_model
+    assert LLMClient(provider="gemini").model == settings.gemini_model

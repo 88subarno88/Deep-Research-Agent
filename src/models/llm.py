@@ -108,8 +108,13 @@ def parse_json(text: str) -> dict:
 
 
 class LLMClient:
-    def __init__(self, provider: str | None = None):
+    def __init__(self, provider: str | None = None, model: str | None = None):
         self.provider = provider or settings.primary_provider
+        # The provider's configured model unless one is given (the eval judge
+        # picks its own).
+        self.model = model or (
+            settings.ollama_model if self.provider == "ollama" else settings.gemini_model
+        )
 
     @property
     def context_window(self) -> int:
@@ -159,8 +164,7 @@ class LLMClient:
         self, prompt, system, json_mode, temperature, timeout, max_tokens
     ) -> LLMResponse:
         url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.gemini_model}:generateContent"
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         )
         body: dict = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -184,7 +188,7 @@ class LLMClient:
             text=text,
             input_tokens=usage.get("promptTokenCount", 0),
             output_tokens=usage.get("candidatesTokenCount", 0),
-            model=settings.gemini_model,
+            model=self.model,
             provider="gemini",
         )
 
@@ -199,7 +203,7 @@ class LLMClient:
         if max_tokens:
             options["num_predict"] = max_tokens
         body = {
-            "model": settings.ollama_model,
+            "model": self.model,
             "messages": messages,
             "stream": False,
             "options": options,
@@ -228,6 +232,6 @@ class LLMClient:
             text=data.get("message", {}).get("content", ""),
             input_tokens=data.get("prompt_eval_count", 0),
             output_tokens=data.get("eval_count", 0),
-            model=settings.ollama_model,
+            model=self.model,
             provider="ollama",
         )
