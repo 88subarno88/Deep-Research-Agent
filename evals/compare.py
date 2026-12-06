@@ -359,11 +359,13 @@ def report(results: list[Result], baseline: str | None = None) -> str:
             f"p-values are Holm-corrected over all {len(comparisons)} tests in this table.",
         ]
     corpora = {r.corpus for r in results}
-    corpus = next(iter(corpora)) if len(corpora) == 1 else None
-    notes = [
-        f"Judge: `{next(iter(judges))}`.",
-        f"Corpus: frozen `{corpus}`." if corpus else "Corpus: live memory (not a benchmark).",
-    ]
+    if len(corpora) > 1:
+        corpus_note = "**Warning:** the runs read different corpora; don't compare them."
+    elif corpora == {None}:
+        corpus_note = "Corpus: live memory (not a benchmark)."
+    else:
+        corpus_note = f"Corpus: frozen `{next(iter(corpora))}`."
+    notes = [f"Judge: `{next(iter(judges))}`.", corpus_note]
     notes += [
         f"`{r.label}`: run `{r.run_id}`" + (" (dirty tree)" if r.dirty else "") for r in results
     ]

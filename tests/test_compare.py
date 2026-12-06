@@ -179,6 +179,19 @@ def test_results_from_different_corpora_are_refused(tmp_path):
         cmp.main([str(a), str(b)])
 
 
+def test_the_report_names_the_corpus_or_warns(tmp_path):
+    def report(*corpora):
+        files = [
+            _result_file(tmp_path, s, [0.5], corpus=c)
+            for s, c in zip(["dense_only", "hybrid"], corpora, strict=False)
+        ]
+        return cmp.report([cmp.load_result(f) for f in files])
+
+    assert "Corpus: frozen `v1`." in report("v1", "v1")
+    assert "Corpus: live memory (not a benchmark)." in report(None, None)
+    assert "read different corpora" in report("v1", None)  # e.g. in the UI
+
+
 def test_report_and_readme(tmp_path, capsys):
     a = _result_file(tmp_path, "dense_only", [0.25, 0.5, 0.5, 0.75, None])
     b = _result_file(tmp_path, "hybrid", [0.75, 0.75, 1.0, 1.0, 1.0])
