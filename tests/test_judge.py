@@ -64,7 +64,9 @@ def by_kind(rating=None, claim=None):
     """A scripted judge that answers correctness and faithfulness prompts differently."""
 
     def reply(prompt):
-        return claim(prompt) if callable(claim) else claim if "SENTENCE:" in prompt else rating
+        if "SENTENCE:" not in prompt:
+            return rating
+        return claim(prompt) if callable(claim) else claim
 
     return reply
 
@@ -253,4 +255,30 @@ async def test_judge_run_writes_a_result_file_without_running_the_agent(tmp_path
     assert result["judge"]["failures"] == 0
     assert result["questions"][0]["metrics"]["sentences"][0]["sentence"] == "First."
     assert result["aggregate"]["unsupported_any"] == {"mean": 0.0, "n": 2}
+    # No markers and no required sources: no citation scores, not free ones.
+    assert "citation_recall" not in result["aggregate"]
+    assert result["questions"][0]["metrics"]["citation_recall"] is None
     assert result["run"]["strategy"] == "hybrid"
+
+
+async def test_citation_precision_reuses_the_faithfulness_verdicts():
+    row = output(
+        "q1",
+        "RRF sums reciprocal ranks [1][2]. Hybrid search mixes BM25 [2].",
+        sources=RRF,
+        must_cite_sources=["https://www.a.example/x"],
+    )
+    judge = _judge(
+        by_kind(
+            rating={"rating": 4, "reason": "ok"},
+            claim=verdicts(
+                RRF={"claim": True, "supported_by": [1]},
+                Hybrid={"claim": True, "supported_by": [2]},
+            ),
+        )
+    )
+    metrics = (await judge_module.judge_question(judge, row))["metrics"]
+    assert len(judge.llm.calls) == 3  # correctness + two sentences, nothing for citations
+    assert metrics["citation_precision"] == pytest.approx(2 / 3)
+    assert metrics["citation_recall"] == 1.0
+    assert metrics["invalid_marker_rate"] == 0.0

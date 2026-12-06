@@ -19,6 +19,9 @@ Metrics:
                   each is judged against only the passages it cites, uncut. A
                   factual sentence that cites nothing counts as unsupported.
   unsupported_any 1.0 if any claim in the answer is unsupported
+  citation_*      recall of must_cite_sources (only questions that list them),
+                  precision of (sentence, source) pairs, invalid markers; see
+                  evals/citations.py
 
 Judge calls use temperature 0.
 """
@@ -36,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean
 
+from evals.citations import citation_precision, citation_recall, invalid_marker_rate
 from evals.claims import cited_numbers, split_sentences
 from evals.generate import RUNS_DIR, git_state, read_outputs
 from src.config import settings
@@ -258,6 +262,19 @@ async def faithfulness(judge: Judge, row: dict) -> dict:
     }
 
 
+# ---- citations ----
+
+
+def citations(row: dict, verdicts: list[dict]) -> dict:
+    """Recall and invalid markers by code; precision from the faithfulness
+    verdicts (no extra judge calls)."""
+    return {
+        "citation_recall": citation_recall(row),
+        "citation_precision": citation_precision(verdicts),
+        "invalid_marker_rate": invalid_marker_rate(row),
+    }
+
+
 # ---- one question, one run ----
 
 # The metric functions applied to every successful question, in order. Each
@@ -272,6 +289,7 @@ async def judge_question(judge: Judge, row: dict) -> dict:
     metrics: dict = {}
     for metric in METRICS:
         metrics |= await metric(judge, row)
+    metrics |= citations(row, metrics.get("sentences") or [])
     return result | {"metrics": metrics}
 
 
