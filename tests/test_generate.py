@@ -1,0 +1,174 @@
+"""Stage 1 of the eval: saved outputs and the reproducibility manifest."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from evals import generate as gen
+from evals.dataset import dataset_sha256, load_dataset
+from src.agents.planner import Plan, SubQuestion
+from src.agents.synthesizer import Report
+from src.agents.worker import WorkerResult
+from src.config import settings
+from src.memory.store import Retrieved
+from src.orchestrator import RunResult
+from tests.fakes import FakeStore
+
+CLEAN = {"commit": "abc1234def5678", "dirty": False}
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    path = tmp_path / "dataset.jsonl"
+    rows = [
+        {"question": "What is RRF?", "ground_truth": "Rank fusion.", "must_cite_sources": []},
+        {"question": "What is BM25?", "ground_truth": "A ranking function."},
+        {"question": "BOOM", "ground_truth": "-"},
+    ]
+    path.write_text("// a comment\n" + "\n".join(json.dumps(r) for r in rows) + "\n\n")
+    return path
+
+
+def _report(question: str) -> RunResult:
+    a = Retrieved(11, "RRF sums 1/(k+rank).", "https://a.example", "A", 0.9)
+    b = Retrieved(12, "Used in hybrid search.", "https://b.example", "B", 0.5)
+    a2 = Retrieved(13, "k is usually 60.", "https://a.example", "A", 0.4)
+    report = Report(
+        text="RRF fuses rankings [1]. It is used in hybrid search [2].",
+        sources=["https://a.example", "https://b.example"],
+        context_chunks=3,
+        dropped_chunks=1,
+        context=[a, b, a2],
+    )
+    plan = Plan(subquestions=[SubQuestion(id="q1", question=question)])
+    workers = [WorkerResult(question, [a, b, a2], notes=["a note"])]
+    return RunResult(question, plan, workers, report, {"total_tokens": 42}, "hybrid")
+
+
+class StubOrchestrator:
+    def __init__(self, strategy="hybrid"):
+        self.strategy = strategy
+        self.closed_book = strategy == "closed_book"
+        self.store = FakeStore()
+        self.asked: list[str] = []
+
+    async def setup(self):
+        pass
+
+    async def run(self, question):
+        self.asked.append(question)
+        if question == "BOOM":
+            raise RuntimeError("agent exploded")
+        return _report(question)
+
+
+async def _generate(tmp_path, dataset, stub=None, **kw):
+    stub = stub or StubOrchestrator()
+    kw.setdefault("git", CLEAN)
+    run_dir = await gen.generate(
+        "hybrid",
+        "ollama",
+        dataset_path=dataset,
+        runs_dir=tmp_path / "runs",
+        make_orchestrator=lambda s, p: stub,
+        **kw,
+    )
+    return run_dir, stub
+
+
+def test_dataset_rows_get_stable_ids(dataset):
+    assert [r["id"] for r in load_dataset(dataset)] == ["q001", "q002", "q003"]
+
+
+def test_duplicate_ids_are_rejected(tmp_path):
+    path = tmp_path / "d.jsonl"
+    path.write_text('{"id": "x", "question": "a"}\n{"id": "x", "question": "b"}\n')
+    with pytest.raises(ValueError, match="duplicate"):
+        load_dataset(path)
+
+
+async def test_outputs_keep_the_passages_behind_each_source_number(tmp_path, dataset):
+    run_dir, _ = await _generate(tmp_path, dataset)
+    rows = {r["id"]: r for r in gen.read_outputs(run_dir)}
+
+    row = rows["q001"]
+    assert row["answer"].startswith("RRF fuses rankings [1].")
+    assert row["ground_truth"] == "Rank fusion."
+    assert [(s["n"], s["url"]) for s in row["sources"]] == [
+        (1, "https://a.example"),
+        (2, "https://b.example"),
+    ]
+    assert [p["text"] for p in row["sources"][0]["passages"]] == [
+        "RRF sums 1/(k+rank).",
+        "k is usually 60.",
+    ]
+    assert row["sources"][0]["title"] == "A"
+    assert row["plan"] == [{"id": "q1", "question": "What is RRF?", "depends_on": []}]
+    assert row["workers"][0]["notes"] == ["a note"]
+    assert row["dropped_chunks"] == 1 and row["cost"] == {"total_tokens": 42}
+    assert row["error"] is None
+
+
+async def test_a_crash_is_recorded_not_fatal(tmp_path, dataset):
+    run_dir, _ = await _generate(tmp_path, dataset)
+    rows = {r["id"]: r for r in gen.read_outputs(run_dir)}
+    assert rows["q003"]["error"] == "RuntimeError: agent exploded"
+    assert rows["q003"]["answer"] == ""
+    assert rows["q002"]["error"] is None
+
+
+async def test_manifest_describes_the_run(tmp_path, dataset, monkeypatch):
+    monkeypatch.setattr(settings, "tavily_api_key", "tvly-SECRET123")
+    monkeypatch.setattr(settings, "database_url", "postgresql://user:pw@localhost:5433/db")
+    run_dir, _ = await _generate(tmp_path, dataset, limit=2)
+
+    text = (run_dir / "manifest.json").read_text()
+    manifest = json.loads(text)
+    assert run_dir.name == manifest["run_id"] and run_dir.name.endswith("-hybrid-ollama-abc1234")
+    assert manifest["git"] == {"commit": CLEAN["commit"], "dirty": False, "allow_dirty": False}
+    assert manifest["dataset"]["sha256"] == dataset_sha256(dataset)
+    assert manifest["dataset"]["questions"] == 2 and manifest["outputs"] == 2
+    assert manifest["agent_model"] == settings.ollama_model
+    assert manifest["settings"]["chunk_size_tokens"] == settings.chunk_size_tokens
+    assert manifest["corpus"] == {"version": None, "chunks_at_start": 0, "chunks_at_end": 0}
+    # Secrets never reach the file.
+    assert manifest["settings"]["tavily_api_key"] == "<set>"
+    assert manifest["settings"]["database_url"] == "postgresql://***@localhost:5433/db"
+    assert "SECRET123" not in text and "user:pw" not in text
+
+
+async def test_a_dirty_tree_is_refused(tmp_path, dataset):
+    with pytest.raises(gen.DirtyTreeError, match="--allow-dirty"):
+        await _generate(tmp_path, dataset, git={"commit": "abc", "dirty": True})
+    assert not (tmp_path / "runs").exists()
+
+
+async def test_allow_dirty_is_recorded(tmp_path, dataset):
+    run_dir, _ = await _generate(
+        tmp_path, dataset, git={"commit": "abc1234", "dirty": True}, allow_dirty=True
+    )
+    git = json.loads((run_dir / "manifest.json").read_text())["git"]
+    assert git == {"commit": "abc1234", "dirty": True, "allow_dirty": True}
+
+
+async def test_resume_skips_finished_questions(tmp_path, dataset):
+    run_dir, _ = await _generate(tmp_path, dataset, limit=1)
+    stub = StubOrchestrator()
+    await _generate(tmp_path, dataset, stub=stub, resume=run_dir.name)
+    assert stub.asked == ["What is BM25?", "BOOM"]
+    assert sorted(r["id"] for r in gen.read_outputs(run_dir)) == ["q001", "q002", "q003"]
+
+
+async def test_resume_refuses_a_run_from_another_commit(tmp_path, dataset):
+    run_dir, _ = await _generate(tmp_path, dataset, limit=1)
+    with pytest.raises(ValueError, match="was made at commit"):
+        await _generate(
+            tmp_path, dataset, resume=run_dir.name, git={"commit": "fff0000", "dirty": False}
+        )
+
+
+def test_git_state_reads_the_real_repo():
+    state = gen.git_state()
+    assert len(state["commit"]) == 40 and isinstance(state["dirty"], bool)
