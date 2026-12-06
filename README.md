@@ -178,6 +178,12 @@ flowchart TB
 - **Compare** puts strategies side by side with bootstrap confidence intervals
   and paired significance tests.
 
+Benchmarks run on a **frozen corpus** ([ADR 0002](docs/adr/0002-frozen-corpus-and-plans.md)):
+every page the questions need is fetched once into a snapshot database, with
+each question's plan saved. Every strategy then reads that snapshot with those
+plans and never touches the web, so two strategies differ only in how they rank
+the same chunks.
+
 ---
 
 ## How one question flows through the system
@@ -248,8 +254,12 @@ deep-research-agent/
 │   ├── citations.py           # citation recall / precision / invalid markers
 │   ├── compare.py             # stage 3: bootstrap CIs, paired tests, README table
 │   ├── run_eval.py            # generate + judge in one command
+│   ├── build_corpus.py        # fetch every question's pages once, then pg_dump
+│   ├── corpus.py              # restore and verify a frozen corpus
 │   ├── runs/                  # raw run outputs (gitignored)
 │   └── results/               # judged results; legacy/ holds the pre-S5 files
+│
+├── corpus/                    # frozen corpus manifests + saved plans (dumps on Releases)
 │
 ├── app/
 │   └── streamlit_app.py       # simple UI to watch the agent + see eval results
@@ -262,10 +272,11 @@ deep-research-agent/
 │   ├── test_claims.py         # sentence splitting, citation markers
 │   ├── test_judge.py          # judge metrics with a scripted judge
 │   ├── test_compare.py        # bootstrap, Wilcoxon, Holm on known data
-│   └── integration/           # migrations + store against real pgvector
+│   ├── test_corpus.py         # corpus build, manifest checks, frozen runs
+│   └── integration/           # migrations, store, frozen mode, dump/restore on pgvector
 │
 ├── docs/adr/                  # architecture decision records
-├── Makefile                   # make check / make test-integration / make format
+├── Makefile                   # check, tests, db, corpus, eval, reproduce
 └── .github/workflows/ci.yml   # lint, unit and integration tests on every push and PR
 ```
 
@@ -344,16 +355,25 @@ python -m src.orchestrator "What is Reciprocal Rank Fusion?"
 python -m src.orchestrator "What is Reciprocal Rank Fusion?" closed_book
 ```
 
-**6. Run the full benchmark.** Each strategy is generated (agent runs, slow) and
-then judged (fast). A run needs a clean git tree, so its manifest's commit hash
-describes the code that ran.
+**6. Run the full benchmark** on the frozen corpus. Download `corpus_v1.dump`
+from the GitHub Release into `corpus/`, then:
 ```bash
-python -m evals.run_eval --strategy closed_book  # no retrieval: the baseline
-python -m evals.run_eval --strategy dense_only
-python -m evals.run_eval --strategy hybrid
-python -m evals.run_eval --strategy rerank
-python -m evals.compare --write-readme           # tables with CIs into this README
+make reproduce        # restore the corpus, run all four strategies, compare
 ```
+or step by step. Each strategy is generated (agent runs, slow) and then judged
+(fast). A run needs a clean git tree, so its manifest's commit hash describes
+the code that ran.
+```bash
+make corpus-restore                    # load and check corpus v1
+make eval STRATEGY=closed_book         # no retrieval: the baseline
+make eval STRATEGY=dense_only
+make eval STRATEGY=hybrid
+make eval STRATEGY=rerank
+python -m evals.compare --write-readme # tables with CIs into this README
+```
+`make corpus CORPUS=v2` builds a new corpus from scratch (hours: it plans and
+fetches every question). Without `--corpus`, `python -m evals.run_eval` runs the
+agent live, fetching into the default memory; such runs aren't benchmarks.
 To score a saved run with another judge (no agent calls):
 ```bash
 python -m evals.judge --run <run_id> --judge anthropic/claude-haiku-5-5
@@ -374,7 +394,8 @@ streamlit run app/streamlit_app.py
 make check             # ruff lint + format check + unit tests (what CI runs)
 make test-integration  # tests against real Postgres + pgvector (docker compose up -d first)
 make format            # fix formatting and auto-fixable lint findings
-make eval-smoke        # live: generate, judge and compare 5 questions (Ollama + DB)
+make eval-smoke        # generate, judge and compare 5 questions on corpus v1
+                       # (make eval-smoke CORPUS= runs them live instead)
 ```
 
 Unit tests run offline in about a second: the LLM, embedder and database are
