@@ -7,7 +7,7 @@ import json
 import pytest
 
 from evals import judge as judge_module
-from evals.judge import Judge, aggregate, answer_correctness, judge_run
+from evals.judge import Judge, aggregate, answer_correctness, faithfulness, judge_run
 from src import orchestrator
 from tests.eval_fixtures import output, write_run
 from tests.fakes import FakeLLM
@@ -60,6 +60,152 @@ async def test_an_empty_answer_scores_zero_without_a_judge_call():
     assert result["correctness"] == 0.0 and judge.llm.calls == []
 
 
+def by_kind(rating=None, claim=None):
+    """A scripted judge that answers correctness and faithfulness prompts differently."""
+
+    def reply(prompt):
+        return claim(prompt) if callable(claim) else claim if "SENTENCE:" in prompt else rating
+
+    return reply
+
+
+# ---- faithfulness ----
+
+RRF = [
+    ("https://a.example", ["RRF sums 1/(k+rank) over the rankings.", "k is usually 60."]),
+    ("https://b.example", ["Hybrid search mixes BM25 and dense retrieval."]),
+]
+
+
+def verdicts(**by_sentence):
+    """Judge replies keyed by a word that appears in the sentence being judged."""
+
+    def reply(prompt):
+        sentence = prompt.split("SENTENCE: ", 1)[1].split("\n", 1)[0]
+        for word, verdict in by_sentence.items():
+            if word in sentence:
+                return verdict
+        raise AssertionError(f"no scripted verdict for {sentence!r}")
+
+    return reply
+
+
+async def test_each_sentence_sees_only_the_passages_it_cites():
+    judge = _judge({"claim": True, "supported_by": [1]})
+    row = output("q1", "RRF sums reciprocal ranks [1].", sources=RRF)
+    result = await faithfulness(judge, row)
+
+    prompt = judge.llm.calls[0]["prompt"]
+    assert "SENTENCE: RRF sums reciprocal ranks [1]." in prompt
+    assert "RRF sums 1/(k+rank) over the rankings." in prompt and "k is usually 60." in prompt
+    assert "Hybrid search" not in prompt  # source 2 isn't cited
+    assert judge.llm.calls[0]["temperature"] == 0.0
+    assert result["faithfulness"] == 1.0 and result["unsupported_any"] == 0.0
+
+
+async def test_faithfulness_counts_supported_claims_and_skips_non_claims():
+    answer = (
+        "Several fusion methods exist. "
+        "RRF sums reciprocal ranks [1]. "
+        "Hybrid search mixes BM25 and dense vectors [2]. "
+        "It was invented in 1950 [1]."
+    )
+    judge = _judge(
+        verdicts(
+            Several={"claim": False, "supported_by": []},
+            RRF={"claim": True, "supported_by": [1]},
+            Hybrid={"claim": True, "supported_by": [2]},
+            invented={"claim": True, "supported_by": []},
+        )
+    )
+    result = await faithfulness(judge, output("q1", answer, sources=RRF))
+
+    assert result["claim_count"] == 3
+    assert result["faithfulness"] == 2 / 3
+    assert result["unsupported_any"] == 1.0
+    assert [v["supported"] for v in result["sentences"]] == [None, True, True, False]
+    # The previous sentence is given to resolve "It".
+    assert "PREVIOUS: Hybrid search mixes" in judge.llm.calls[3]["prompt"]
+
+
+async def test_an_uncited_claim_is_unsupported_whatever_the_judge_says():
+    judge = _judge({"claim": True, "supported_by": [1]})
+    result = await faithfulness(judge, output("q1", "RRF was invented in 2009.", sources=RRF))
+    assert "(none: the sentence cites no source)" in judge.llm.calls[0]["prompt"]
+    assert result["sentences"][0]["supported"] is False
+    assert result["faithfulness"] == 0.0
+
+
+async def test_support_from_a_source_the_sentence_does_not_cite_is_ignored():
+    # The judge names source 2, but the sentence cites only 1 (and a missing 9).
+    judge = _judge({"claim": True, "supported_by": [2, 9]})
+    result = await faithfulness(
+        judge, output("q1", "Hybrid search mixes BM25 [1][9].", sources=RRF)
+    )
+    verdict = result["sentences"][0]
+    assert verdict["cites"] == [1, 9] and verdict["supported_by"] == []
+    assert verdict["supported"] is False
+
+
+async def test_the_sources_list_is_not_judged():
+    answer = "RRF sums reciprocal ranks [1].\n\nSources:\n[1] https://a.example"
+    judge = _judge({"claim": True, "supported_by": [1]})
+    result = await faithfulness(judge, output("q1", answer, sources=RRF))
+    assert len(judge.llm.calls) == 1 and len(result["sentences"]) == 1
+
+
+async def test_a_sentence_too_long_for_the_judge_is_left_unjudged_not_cut(monkeypatch):
+    monkeypatch.setattr(judge_module.settings, "ollama_num_ctx", 1000)
+    long_source = [("https://long.example", ["word " * 2000])]
+    answer = "A short claim [1]. Another uncited claim."
+    judge = _judge({"claim": True, "supported_by": []})
+    result = await faithfulness(judge, output("q1", answer, sources=long_source))
+
+    assert [v["status"] for v in result["sentences"]] == ["too_long", "judged"]
+    assert len(judge.llm.calls) == 1  # only the sentence that fits
+    assert result["unjudged_sentences"] == 1
+    assert result["faithfulness"] == 0.0  # over the one judged claim
+    assert result["unsupported_any"] == 1.0
+
+
+async def test_unjudged_sentences_leave_unsupported_any_open():
+    judge = _judge(verdicts(First={"claim": True, "supported_by": [1]}, Second="not json"))
+    result = await faithfulness(
+        judge, output("q1", "First fact [1]. Second fact [1].", sources=RRF)
+    )
+    assert [v["status"] for v in result["sentences"]] == ["judged", "failed"]
+    assert result["faithfulness"] == 1.0
+    assert result["unsupported_any"] is None
+    assert judge.failures == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"supported_by": [1]},
+        {"claim": "maybe", "supported_by": []},
+        {"claim": True, "supported_by": "1"},
+    ],
+)
+async def test_malformed_faithfulness_replies_are_failures(reply):
+    judge = _judge(reply)
+    result = await faithfulness(judge, output("q1", "A fact [1].", sources=RRF))
+    assert result["sentences"][0]["status"] == "failed" and judge.failures == 1
+    assert result["faithfulness"] is None
+
+
+async def test_string_forms_in_replies_are_accepted():
+    judge = _judge({"claim": "true", "supported_by": ["1"]})
+    result = await faithfulness(judge, output("q1", "A fact [1].", sources=RRF))
+    assert result["sentences"][0]["supported_by"] == [1]
+
+
+async def test_an_answer_without_claims_has_no_faithfulness_score():
+    judge = _judge({"claim": False, "supported_by": []})
+    result = await faithfulness(judge, output("q1", "The sources do not cover this.", sources=RRF))
+    assert result["faithfulness"] is None and result["unsupported_any"] == 0.0
+
+
 # ---- aggregation and failures ----
 
 
@@ -89,7 +235,7 @@ async def test_judge_run_writes_a_result_file_without_running_the_agent(tmp_path
         "run1",
         [output("q2", "Second."), output("q1", "First."), output("q3", "", error="Boom")],
     )
-    judge = _judge({"rating": 5, "reason": "good"})
+    judge = _judge(by_kind(rating={"rating": 5, "reason": "good"}, claim={"claim": False}))
 
     path = await judge_run("run1", judge, runs_dir=tmp_path / "runs", results_dir=tmp_path / "res")
 
@@ -101,5 +247,10 @@ async def test_judge_run_writes_a_result_file_without_running_the_agent(tmp_path
     assert result["aggregate"]["error_rate"] == round(1 / 3, 4)
     assert result["judge"]["spec"] == "ollama/fake-judge"
     assert result["judge"]["temperature"] == 0.0
-    assert result["judge"]["cost"]["llm_calls"] == 2  # two answers judged, the crash skipped
+    # Two answers, one sentence each: a correctness and a faithfulness call
+    # apiece. The crash is skipped.
+    assert result["judge"]["cost"]["llm_calls"] == 4
+    assert result["judge"]["failures"] == 0
+    assert result["questions"][0]["metrics"]["sentences"][0]["sentence"] == "First."
+    assert result["aggregate"]["unsupported_any"] == {"mean": 0.0, "n": 2}
     assert result["run"]["strategy"] == "hybrid"

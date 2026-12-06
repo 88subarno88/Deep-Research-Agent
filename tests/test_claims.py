@@ -1,0 +1,85 @@
+"""Splitting answers into judged sentences, deterministically."""
+
+from __future__ import annotations
+
+import pytest
+
+from evals.claims import cited_numbers, split_sentences
+
+
+def test_plain_sentences_with_markers():
+    answer = "RRF fuses rankings [1]. It needs no score calibration [2]. k is often 60 [1, 3]."
+    assert split_sentences(answer) == [
+        "RRF fuses rankings [1].",
+        "It needs no score calibration [2].",
+        "k is often 60 [1, 3].",
+    ]
+
+
+def test_a_marker_after_the_full_stop_stays_with_its_sentence():
+    assert split_sentences("RRF fuses rankings. [1] It is simple. [2][3]") == [
+        "RRF fuses rankings. [1]",
+        "It is simple. [2][3]",
+    ]
+
+
+def test_the_sources_list_and_headings_are_left_out():
+    answer = """# Reciprocal Rank Fusion
+
+RRF fuses rankings [1].
+
+## How it works
+- Each list contributes 1/(k + rank) [2].
+- **Scores** are summed [2].
+
+Sources:
+1. https://a.example
+2. https://b.example
+"""
+    assert split_sentences(answer) == [
+        "RRF fuses rankings [1].",
+        "Each list contributes 1/(k + rank) [2].",
+        "Scores are summed [2].",
+    ]
+
+
+@pytest.mark.parametrize("heading", ["Sources", "**Sources:**", "## References", "References:"])
+def test_source_list_headings(heading):
+    assert split_sentences(f"A fact [1].\n\n{heading}\n[1] https://a.example") == ["A fact [1]."]
+
+
+def test_abbreviations_and_decimals_do_not_split():
+    answer = "Dense models (e.g. BGE) score 0.85 on average, i.e. well [1]. Smith et al. agree [2]."
+    assert split_sentences(answer) == [
+        "Dense models (e.g. BGE) score 0.85 on average, i.e. well [1].",
+        "Smith et al. agree [2].",
+    ]
+
+
+def test_bare_url_lines_and_rules_are_dropped():
+    assert split_sentences("A fact [1].\n---\nhttps://a.example\n[2] https://b.example") == [
+        "A fact [1]."
+    ]
+
+
+def test_empty_answer():
+    assert split_sentences("") == [] and split_sentences(None) == []
+
+
+def test_splitting_is_deterministic():
+    answer = "One [1]. Two [2]! Three? Four [3]."
+    assert (
+        split_sentences(answer)
+        == split_sentences(answer)
+        == [
+            "One [1].",
+            "Two [2]!",
+            "Three?",
+            "Four [3].",
+        ]
+    )
+
+
+def test_cited_numbers():
+    assert cited_numbers("A fact [2, 4] and [1-2].") == [1, 2, 4]
+    assert cited_numbers("No citation.") == []

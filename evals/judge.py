@@ -13,6 +13,13 @@ error_rate, and every mean is taken over the questions that succeeded. A judge
 reply that can't be parsed leaves that one metric empty (null) for that
 question and is counted in judge_failures.
 
+Metrics:
+  correctness     the answer against the reference, rubric 1-5 mapped to 0-1
+  faithfulness    the answer is split into sentences by code (evals/claims.py);
+                  each is judged against only the passages it cites, uncut. A
+                  factual sentence that cites nothing counts as unsupported.
+  unsupported_any 1.0 if any claim in the answer is unsupported
+
 Judge calls use temperature 0.
 """
 
@@ -29,10 +36,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean
 
+from evals.claims import cited_numbers, split_sentences
 from evals.generate import RUNS_DIR, git_state, read_outputs
 from src.config import settings
 from src.logging_setup import configure_logging
-from src.models.llm import JSONParseError, LLMClient
+from src.models.llm import JSONParseError, LLMClient, estimate_tokens
 from src.observability import CostTracker
 
 log = logging.getLogger(__name__)
@@ -127,11 +135,134 @@ async def answer_correctness(judge: Judge, row: dict) -> dict:
     }
 
 
+# ---- faithfulness, sentence by sentence ----
+
+FAITHFULNESS_SYSTEM = """You check one SENTENCE from a research answer against the numbered
+source PASSAGES that sentence cites.
+
+1. Is the sentence a factual claim, something that could be true or false?
+   Not claims: transitions ("Several methods exist."), statements that the
+   sources lack something, questions, and pure opinions or recommendations.
+2. If it is a claim, which of the cited sources support it? A source supports
+   it when its passages state it or it follows directly from them. Sharing the
+   topic is not support. Use only the passages, not your own knowledge.
+
+The PREVIOUS sentence is there only to resolve words like "it"; don't judge it.
+
+Return ONLY JSON: {"claim": true or false, "supported_by": [source numbers]}"""
+
+# Tokens kept free for the judge's reply when checking that a prompt fits.
+JUDGE_REPLY_TOKENS = 256
+
+
+def faithfulness_prompt(row: dict, sentence: str, previous: str | None) -> str:
+    sources = {s["n"]: s for s in row["sources"]}
+    cited = [n for n in cited_numbers(sentence) if n in sources]
+    if cited:
+        passages = "\n\n".join(
+            f"[{n}] {sources[n]['url']}\n"
+            + "\n---\n".join(p["text"] for p in sources[n]["passages"])
+            for n in cited
+        )
+    else:
+        passages = "(none: the sentence cites no source)"
+    return (
+        f"QUESTION: {row['question']}\n\n"
+        f"PREVIOUS: {previous or '(start of answer)'}\n\n"
+        f"SENTENCE: {sentence}\n\n"
+        f"PASSAGES:\n{passages}"
+    )
+
+
+def _numbers(value) -> list[int] | None:
+    """A list of source numbers from a judge reply, or None if it isn't one."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for v in value:
+        if isinstance(v, str) and v.strip().strip("[]").isdigit():
+            v = int(v.strip().strip("[]"))
+        if not isinstance(v, int) or isinstance(v, bool):
+            return None
+        out.append(v)
+    return out
+
+
+async def judge_sentence(judge: Judge, row: dict, sentence: str, previous: str | None) -> dict:
+    """One sentence's verdict.
+
+    status is "judged", "too_long" (the prompt wouldn't fit the judge's
+    window; nothing is cut off, so it is left unjudged) or "failed".
+    """
+    valid = {s["n"] for s in row["sources"]}
+    cites = cited_numbers(sentence)
+    out = {
+        "sentence": sentence,
+        "cites": cites,
+        "claim": None,
+        "supported": None,
+        "supported_by": [],
+        "status": "judged",
+    }
+    prompt = faithfulness_prompt(row, sentence, previous)
+    needed = estimate_tokens(FAITHFULNESS_SYSTEM + prompt) + JUDGE_REPLY_TOKENS
+    if needed > judge.llm.context_window:
+        log.warning("sentence prompt (~%d tokens) exceeds the judge window", needed)
+        return out | {"status": "too_long"}
+
+    reply = await judge.ask(prompt, FAITHFULNESS_SYSTEM)
+    claim = reply.get("claim") if reply else None
+    if isinstance(claim, str) and claim.strip().lower() in ("true", "false"):
+        claim = claim.strip().lower() == "true"
+    supported_by = _numbers(reply.get("supported_by", [])) if reply else None
+    if not isinstance(claim, bool) or supported_by is None:
+        if reply is not None:
+            judge.failures += 1
+            log.warning("faithfulness reply unusable: %r", reply)
+        return out | {"status": "failed"}
+    if not claim:
+        return out | {"claim": False}
+    # Only sources the sentence actually cites (and that exist) can support it,
+    # so an uncited claim is unsupported whatever the judge says.
+    supported_by = sorted({n for n in supported_by if n in cites and n in valid})
+    return out | {"claim": True, "supported": bool(supported_by), "supported_by": supported_by}
+
+
+async def faithfulness(judge: Judge, row: dict) -> dict:
+    """Share of the answer's claims supported by the passages they cite.
+
+    unsupported_any is 1.0 when at least one claim is unsupported: the share of
+    answers a reader can't fully trust, which a mean faithfulness hides.
+    """
+    sentences = split_sentences(row["answer"])
+    verdicts = []
+    for i, sentence in enumerate(sentences):
+        previous = sentences[i - 1] if i else None
+        verdicts.append(await judge_sentence(judge, row, sentence, previous))
+
+    claims = [v for v in verdicts if v["claim"]]
+    unsupported = [v for v in claims if not v["supported"]]
+    unjudged = [v for v in verdicts if v["status"] != "judged"]
+    if unsupported:
+        unsupported_any = 1.0
+    elif unjudged:
+        unsupported_any = None  # one of the unjudged sentences might be unsupported
+    else:
+        unsupported_any = 0.0
+    return {
+        "faithfulness": (len(claims) - len(unsupported)) / len(claims) if claims else None,
+        "unsupported_any": unsupported_any,
+        "claim_count": len(claims),
+        "unjudged_sentences": len(unjudged),
+        "sentences": verdicts,
+    }
+
+
 # ---- one question, one run ----
 
 # The metric functions applied to every successful question, in order. Each
 # returns a dict of named values; None means "not applicable" or "judge failed".
-METRICS = [answer_correctness]
+METRICS = [answer_correctness, faithfulness]
 
 
 async def judge_question(judge: Judge, row: dict) -> dict:
