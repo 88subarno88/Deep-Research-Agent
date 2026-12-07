@@ -86,6 +86,24 @@ def redacted_settings() -> dict:
     return out
 
 
+def command_line(argv: list[str] | None = None) -> str:
+    """The command that started this process, without this machine's paths.
+
+    Manifests are committed to a public repo, and sys.argv[0] is the script's
+    absolute path, home folder included. A script inside the repo is written
+    as `python -m package.module`.
+    """
+    argv = list(sys.argv if argv is None else argv)
+    if not argv:
+        return ""
+    script = Path(argv[0]).resolve()
+    if script.suffix == ".py" and script.is_relative_to(REPO_ROOT):
+        head = "python -m " + ".".join(script.relative_to(REPO_ROOT).with_suffix("").parts)
+    else:
+        head = Path(argv[0]).name
+    return " ".join([head, *argv[1:]])
+
+
 def _file_sha256(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
@@ -108,7 +126,7 @@ def build_manifest(
     return {
         "run_id": run_id,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "command": " ".join(sys.argv),
+        "command": command_line(),
         "strategy": strategy,
         "provider": provider,
         "agent_model": agent_model(provider),

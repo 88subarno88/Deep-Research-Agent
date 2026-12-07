@@ -35,7 +35,14 @@ from pathlib import Path
 from evals import corpus
 from evals.corpus import CORPUS_DIR, CorpusError
 from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
-from evals.generate import REPO_ROOT, DirtyTreeError, agent_model, git_state, redacted_settings
+from evals.generate import (
+    REPO_ROOT,
+    DirtyTreeError,
+    agent_model,
+    command_line,
+    git_state,
+    redacted_settings,
+)
 from src.agents.worker import SourceUnavailable
 from src.config import settings
 from src.logging_setup import configure_logging
@@ -188,7 +195,7 @@ async def build(
             "version": version,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "finished_at": None,
-            "command": " ".join(sys.argv),
+            "command": command_line(),
             "git": {**git, "allow_dirty": allow_dirty},
             "dataset": dataset,
             "provider": provider,
