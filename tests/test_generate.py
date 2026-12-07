@@ -72,7 +72,7 @@ async def _generate(tmp_path, dataset, stub=None, **kw):
         "ollama",
         dataset_path=dataset,
         runs_dir=tmp_path / "runs",
-        make_orchestrator=lambda s, p: stub,
+        make_orchestrator=lambda *args: stub,
         **kw,
     )
     return run_dir, stub
@@ -173,3 +173,12 @@ async def test_resume_refuses_a_run_from_another_commit(tmp_path, dataset):
 def test_git_state_reads_the_real_repo():
     state = gen.git_state()
     assert len(state["commit"]) == 40 and isinstance(state["dirty"], bool)
+
+
+def test_the_command_leaves_out_local_paths():
+    script = str(gen.REPO_ROOT / "evals" / "build_corpus.py")
+    assert gen.command_line([script, "--version", "v1"]) == (
+        "python -m evals.build_corpus --version v1"
+    )
+    assert gen.command_line(["/usr/lib/bin/pytest", "-q"]) == "pytest -q"
+    assert gen.command_line([]) == ""

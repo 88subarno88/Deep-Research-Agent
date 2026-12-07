@@ -237,6 +237,25 @@ class MemoryStore:
         async with pool.acquire() as conn:
             return await conn.fetchval("SELECT count(*) FROM chunks")
 
+    async def corpus_stats(self) -> dict:
+        """Row counts and a fingerprint of every chunk's id and text.
+
+        Two databases with the same fingerprint return the same chunks, with
+        the same ids, for any query. pg_dump keeps ids, so a restored corpus
+        must match the one it was dumped from.
+        """
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """SELECT (SELECT count(*) FROM sources) AS sources,
+                          (SELECT count(*) FROM documents) AS documents,
+                          count(*) AS chunks,
+                          md5(coalesce(string_agg(id::text || ':' || md5(content), ','
+                                                  ORDER BY id), '')) AS chunk_fingerprint
+                   FROM chunks"""
+            )
+        return dict(row)
+
 
 # A module-level singleton is convenient for the orchestrator + streamlit app.
 store = MemoryStore()

@@ -8,7 +8,9 @@ never-blocked grounding sources well suited to technical/ML questions.
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -19,6 +21,38 @@ from src.config import settings
 # Wikimedia asks API clients to identify themselves with a way to reach the
 # operator: https://meta.wikimedia.org/wiki/User-Agent_policy
 _USER_AGENT = "DeepResearchAgent/0.1 (+https://github.com/88subarno88/Deep-Research-Agent)"
+
+
+# arXiv's API terms ask for at most one request every three seconds. Workers
+# run in parallel, so without a shared limit a corpus build got 429s on a third
+# of its arXiv searches. Busy responses are retried after a pause.
+ARXIV_MIN_INTERVAL_SEC = 3.0
+ARXIV_RETRY_DELAYS_SEC = (10.0, 30.0)
+_ARXIV_BUSY = (429, 503)
+_sleep = asyncio.sleep  # replaced in tests
+
+
+class _Throttle:
+    """Spaces calls at least `interval()` seconds apart, across all tasks."""
+
+    def __init__(self, interval):
+        self.interval = interval
+        self._last = float("-inf")
+        self._lock: asyncio.Lock | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    async def wait(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:  # a lock belongs to one event loop
+            self._loop, self._lock = loop, asyncio.Lock()
+        async with self._lock:
+            delay = self._last + self.interval() - time.monotonic()
+            if delay > 0:
+                await _sleep(delay)
+            self._last = time.monotonic()
+
+
+_arxiv_throttle = _Throttle(lambda: ARXIV_MIN_INTERVAL_SEC)
 
 
 @dataclass
@@ -162,8 +196,7 @@ async def arxiv_search(
                 "max_results": max_results,
                 "sortBy": "relevance",
             }
-            r = await client.get("https://export.arxiv.org/api/query", params=params)
-            r.raise_for_status()
+            r = await _arxiv_get(client, params)
             for paper in _parse_arxiv(r.text):
                 if paper.url not in seen and len(results) < max_results:
                     seen.add(paper.url)
@@ -171,3 +204,16 @@ async def arxiv_search(
             if len(results) >= max_results:
                 break
     return results
+
+
+async def _arxiv_get(client: httpx.AsyncClient, params: dict) -> httpx.Response:
+    """One arXiv API call: throttled, and retried while arXiv says it's busy."""
+    for delay in (*ARXIV_RETRY_DELAYS_SEC, None):
+        await _arxiv_throttle.wait()
+        r = await client.get("https://export.arxiv.org/api/query", params=params)
+        if r.status_code not in _ARXIV_BUSY or delay is None:
+            r.raise_for_status()
+            return r
+        retry_after = r.headers.get("Retry-After", "")
+        await _sleep(min(float(retry_after), 60.0) if retry_after.isdigit() else delay)
+    raise AssertionError("unreachable")

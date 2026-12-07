@@ -1,7 +1,7 @@
 """
 Run one strategy end to end: generate, then judge.
 
-    python -m evals.run_eval --strategy hybrid [--limit 5] [--judge ollama/qwen2.5:7b]
+    python -m evals.run_eval --strategy hybrid [--corpus v1] [--limit 5] [--judge ollama/qwen2.5:7b]
 
 A convenience over the two stages (evals/generate.py, then evals/judge.py);
 it prints the run id and the result file. To re-judge a saved run with
@@ -29,11 +29,17 @@ async def run_eval(
     *,
     limit: int | None = None,
     allow_dirty: bool = False,
+    corpus: str | None = None,
     runs_dir: Path = RUNS_DIR,
     results_dir: Path = RESULTS_DIR,
 ) -> tuple[str, Path]:
     run_dir = await generate(
-        strategy, provider, limit=limit, allow_dirty=allow_dirty, runs_dir=runs_dir
+        strategy,
+        provider,
+        limit=limit,
+        allow_dirty=allow_dirty,
+        corpus=corpus,
+        runs_dir=runs_dir,
     )
     result = await judge_run(run_dir.name, judge, runs_dir=runs_dir, results_dir=results_dir)
     return run_dir.name, result
@@ -46,6 +52,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--judge", default=f"ollama/{settings.ollama_model}", help="provider/model")
     ap.add_argument("--limit", type=int, help="only the first N questions")
     ap.add_argument("--allow-dirty", action="store_true", help="run with uncommitted changes")
+    ap.add_argument("--corpus", metavar="VERSION", help="run on a frozen corpus, e.g. v1")
     ap.add_argument("--runs-dir", type=Path, default=RUNS_DIR)
     ap.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = ap.parse_args(argv)
@@ -59,6 +66,7 @@ def main(argv: list[str] | None = None) -> None:
                 judge,
                 limit=args.limit,
                 allow_dirty=args.allow_dirty,
+                corpus=args.corpus,
                 runs_dir=args.runs_dir,
                 results_dir=args.results_dir,
             )

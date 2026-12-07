@@ -15,8 +15,14 @@ from tests.fakes import FakeLLM
 async def test_generates_then_judges_the_same_run(tmp_path, monkeypatch):
     seen = {}
 
-    async def fake_generate(strategy, provider, *, limit, allow_dirty, runs_dir):
-        seen.update(strategy=strategy, provider=provider, limit=limit, allow_dirty=allow_dirty)
+    async def fake_generate(strategy, provider, *, limit, allow_dirty, corpus, runs_dir):
+        seen.update(
+            strategy=strategy,
+            provider=provider,
+            limit=limit,
+            allow_dirty=allow_dirty,
+            corpus=corpus,
+        )
         return write_run(runs_dir, "run-x", [output("q1", "An answer.")], strategy)
 
     monkeypatch.setattr(run_eval, "generate", fake_generate)
@@ -30,6 +36,7 @@ async def test_generates_then_judges_the_same_run(tmp_path, monkeypatch):
         "ollama",
         judge,
         limit=1,
+        corpus="v1",
         runs_dir=tmp_path / "runs",
         results_dir=tmp_path / "res",
     )
@@ -40,6 +47,7 @@ async def test_generates_then_judges_the_same_run(tmp_path, monkeypatch):
         "provider": "ollama",
         "limit": 1,
         "allow_dirty": False,
+        "corpus": "v1",
     }
 
 

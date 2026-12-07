@@ -11,18 +11,30 @@ exact same pipeline with "dense_only", "hybrid", "rerank" and compare scores.
 "closed_book" is the no-retrieval baseline: the model answers from its own
 knowledge, with no planner, search or memory. It shows how much retrieval
 adds at all.
+
+`mode` is the workers' mode (see worker.py): "live" for normal use, "build"
+while building a frozen corpus, "frozen" for benchmarks on one. `plans` maps a
+question to the plan saved when its corpus was built; such a question skips
+the planner, so every strategy researches exactly the same sub-questions.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from src.agents.planner import Plan, plan_query
 from src.agents.synthesizer import Report, synthesize
-from src.agents.worker import Worker, WorkerResult
+from src.agents.worker import (
+    WORKER_MODES,
+    FetchForbidden,
+    SourceUnavailable,
+    Worker,
+    WorkerResult,
+)
 from src.config import settings
 from src.memory.retrieval import RETRIEVAL_STRATEGIES, Retriever
 from src.memory.store import MemoryStore
@@ -60,12 +72,18 @@ class Orchestrator:
         *,
         embedder: EmbeddingClient | None = None,
         llm: LLMClient | None = None,
+        mode: str = "live",
+        plans: Mapping[str, Plan] | None = None,
     ):
         if retrieval_strategy not in STRATEGIES:
             raise ValueError(
                 f"unknown strategy {retrieval_strategy!r}; expected one of {STRATEGIES}"
             )
+        if mode not in WORKER_MODES:
+            raise ValueError(f"unknown mode {mode!r}; expected one of {WORKER_MODES}")
         self.strategy = retrieval_strategy
+        self.mode = mode
+        self.plans = plans
         self.store = store or default_store
         self.llm = llm or LLMClient(provider=provider)
         if self.closed_book:
@@ -95,8 +113,8 @@ class Orchestrator:
             if self.closed_book:
                 report = await self._answer_closed_book(query, cost)
                 return RunResult(query, plan, [], report, cost.summary(), self.strategy)
-            plan = await plan_query(query, self.llm, cost)
-            worker_results = await self._run_workers(plan, cost)
+            plan = await self.plan(query, cost)
+            worker_results = await self.run_workers(plan, cost)
             report = await synthesize(query, worker_results, self.llm, cost)
             return RunResult(query, plan, worker_results, report, cost.summary(), self.strategy)
         except BudgetExceeded as exc:
@@ -110,6 +128,14 @@ class Orchestrator:
                 error=str(exc),
             )
 
+    async def plan(self, query: str, cost: CostTracker) -> Plan:
+        """The saved plan for this question, if there are saved plans; else the planner's."""
+        if self.plans is None:
+            return await plan_query(query, self.llm, cost)
+        if query not in self.plans:
+            raise KeyError(f"no saved plan for {query!r}")
+        return self.plans[query].model_copy(deep=True)
+
     @trace("closed_book")
     async def _answer_closed_book(self, query: str, cost: CostTracker) -> Report:
         resp = await self.llm.generate(
@@ -121,14 +147,24 @@ class Orchestrator:
         cost.record_llm(resp)
         return Report(text=resp.text, sources=[])
 
-    async def _run_workers(self, plan: Plan, cost: CostTracker) -> list[WorkerResult]:
+    async def run_workers(self, plan: Plan, cost: CostTracker) -> list[WorkerResult]:
         """Run sub-questions in dependency waves; each wave runs concurrently.
 
         A worker that raises is logged and replaced by an empty result with a
         note, so one bad sub-question doesn't sink the report. BudgetExceeded
-        is different: it cancels the rest of the wave and ends the run.
+        is different: it cancels the rest of the wave and ends the run, and so
+        do FetchForbidden (the frozen-corpus guarantee is broken) and
+        SourceUnavailable (a corpus build lost its web search).
         """
-        worker = Worker(self.store, self.retriever, self.embedder, self.llm, cost, self.strategy)
+        worker = Worker(
+            self.store,
+            self.retriever,
+            self.embedder,
+            self.llm,
+            cost,
+            self.strategy,
+            mode=self.mode,
+        )
         results: dict[str, WorkerResult] = {}
         by_id = {sq.id: sq for sq in plan.subquestions}
         pending = set(by_id)
@@ -136,7 +172,7 @@ class Orchestrator:
         async def guarded(question: str) -> WorkerResult:
             try:
                 return await worker.run(question)
-            except BudgetExceeded:
+            except (BudgetExceeded, FetchForbidden, SourceUnavailable):
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate one sub-question's failure
                 log.exception("worker failed on %r", question)
@@ -154,7 +190,7 @@ class Orchestrator:
                 # running on and spending tokens in the background.
                 async with asyncio.TaskGroup() as group:
                     tasks = {sid: group.create_task(guarded(by_id[sid].question)) for sid in ready}
-            except* BudgetExceeded as group_error:
+            except* (BudgetExceeded, FetchForbidden, SourceUnavailable) as group_error:
                 raise group_error.exceptions[0] from None
             for sid, task in tasks.items():
                 results[sid] = task.result()

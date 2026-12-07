@@ -264,3 +264,70 @@ async def test_worker_answers_without_tavily(worker, backup_tools, monkeypatch):
     assert result.chunks, "the worker should still find context"
     assert {c.source_url for c in result.chunks} <= {WIKI.url, PAPER.url}
     assert "no Tavily key: Wikipedia and arXiv only" in result.notes
+
+
+# ---- modes ----
+
+
+class ExplodingTools:
+    """Every web tool fails the test if called."""
+
+    def __init__(self, monkeypatch):
+        for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+            monkeypatch.setattr(worker_module, name, self._forbidden(name))
+
+    @staticmethod
+    def _forbidden(name):
+        async def call(*args, **kwargs):
+            raise AssertionError(f"{name} called in frozen mode")
+
+        return call
+
+
+def _mode_worker(fake_store, fake_embedder, mode, llm=None):
+    return Worker(
+        fake_store,
+        Retriever(fake_store, fake_embedder),
+        fake_embedder,
+        llm or FakeLLM({"sufficient": True}),
+        CostTracker(),
+        retrieval_strategy="hybrid",
+        mode=mode,
+    )
+
+
+def test_unknown_modes_are_rejected(fake_store, fake_embedder):
+    with pytest.raises(ValueError, match="unknown worker mode"):
+        _mode_worker(fake_store, fake_embedder, "offline")
+
+
+async def test_frozen_mode_retrieves_from_memory_only(fake_store, fake_embedder, monkeypatch):
+    ExplodingTools(monkeypatch)
+    llm = FakeLLM(AssertionError("frozen mode must not call the LLM"))
+    worker = _mode_worker(fake_store, fake_embedder, "frozen", llm)
+    await worker._store_documents([("https://bm25.example", "BM25", "BM25 ranks documents.")])
+
+    result = await worker.run("How does BM25 rank documents?")
+
+    assert [c.source_url for c in result.chunks] == ["https://bm25.example"]
+    assert result.used_memory_only and result.queries == [] and result.retries == 0
+    assert llm.calls == [] and worker.cost.summary()["tool_calls"] == 0
+    with pytest.raises(worker_module.FetchForbidden):
+        await worker._fetch_and_store("anything")
+
+
+async def test_build_mode_fetches_even_when_memory_has_good_matches(
+    fake_store, fake_embedder, backup_tools, monkeypatch
+):
+    monkeypatch.setattr(settings, "memory_hit_threshold", 0.0)  # everything is "strong"
+    monkeypatch.setattr(settings, "retrieval_k", 1)
+    live = _mode_worker(fake_store, fake_embedder, "live")
+    await live._store_documents([("https://bm25.example", "BM25", "BM25 ranks documents.")])
+
+    assert (await live.run("bm25")).used_memory_only  # live mode trusts memory
+    assert backup_tools.tavily_calls == 0
+
+    built = await _mode_worker(fake_store, fake_embedder, "build").run("bm25")
+    assert not built.used_memory_only and built.queries == ["bm25"]
+    assert backup_tools.tavily_calls == 1
+    assert {WIKI.url, PAPER.url, "https://web.example"} <= _stored(fake_store)

@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from src import orchestrator as orchestrator_module
+from src.agents.planner import Plan
 from src.agents.worker import WorkerResult
 from src.memory.retrieval import Retriever
 from src.memory.store import Retrieved
@@ -158,3 +159,31 @@ async def test_closed_book_answers_with_one_call_and_no_retrieval(scripted):
     assert llm.calls[0]["prompt"] == "What is RRF?"
     assert "own knowledge" in llm.calls[0]["system"]
     assert result.cost["llm_calls"] == 1 and result.cost["cost_usd"] == 0.0
+
+
+# ---- frozen plans ----
+
+
+async def test_saved_plans_skip_the_planner(scripted, fake_store, fake_embedder):
+    saved = Plan.model_validate(_plan(("a", []), ("b", ["a"])))
+    llm = FakeLLM("Report citing [1].")  # only the synthesizer may call it
+    orch = Orchestrator(
+        fake_store,
+        embedder=fake_embedder,
+        llm=llm,
+        mode="frozen",
+        plans={"question": saved},
+    )
+
+    result = await orch.run("question")
+
+    assert [sq.id for sq in result.plan.subquestions] == ["a", "b"]
+    assert len(llm.calls) == 1 and "Research question" not in llm.calls[0]["prompt"]
+    assert result.plan is not saved  # the saved plan isn't shared and mutated
+    with pytest.raises(KeyError, match="no saved plan"):
+        await orch.run("another question")
+
+
+def test_unknown_modes_are_rejected(fake_store, fake_embedder):
+    with pytest.raises(ValueError, match="unknown mode"):
+        Orchestrator(fake_store, embedder=fake_embedder, llm=FakeLLM("x"), mode="offline")

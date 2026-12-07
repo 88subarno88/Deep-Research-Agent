@@ -7,6 +7,7 @@ import asyncio
 import asyncpg
 import pytest
 
+from src.agents.planner import Plan
 from src.agents.worker import Worker
 from src.memory.chunker import Chunk
 from src.memory.retrieval import Retriever
@@ -154,3 +155,39 @@ async def test_embedding_model_guard(pg_store):
     await _upsert(pg_store, "https://a.example", "some chunk")
     with pytest.raises(EmbeddingModelMismatch, match="memory holds vectors from model-b"):
         await pg_store.check_embedding_model("model-a")
+
+
+# ---- frozen mode ----
+
+
+async def test_frozen_mode_answers_from_pgvector_without_the_web(pg_store, monkeypatch):
+    from src.agents import worker as worker_module
+    from src.orchestrator import Orchestrator
+
+    def forbidden(name):
+        async def call(*args, **kwargs):
+            raise AssertionError(f"{name} called in frozen mode")
+
+        return call
+
+    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+        monkeypatch.setattr(worker_module, name, forbidden(name))
+    await _upsert(pg_store, "https://rrf.example", "RRF sums reciprocal ranks of each list.")
+    await _upsert(pg_store, "https://bm25.example", "BM25 scores term frequency.")
+    plan = {"subquestions": [{"id": "q1", "question": "How does RRF fuse ranks?"}]}
+    orch = Orchestrator(
+        pg_store,
+        retrieval_strategy="hybrid",
+        embedder=embedder,
+        llm=FakeLLM("RRF adds reciprocal ranks [1]."),
+        mode="frozen",
+        plans={"What is RRF?": Plan.model_validate(plan)},
+    )
+
+    first = await orch.run("What is RRF?")
+    second = await orch.run("What is RRF?")
+
+    ids = [c.chunk_id for c in first.worker_results[0].chunks]
+    assert ids and ids == [c.chunk_id for c in second.worker_results[0].chunks]
+    assert first.worker_results[0].chunks[0].source_url == "https://rrf.example"
+    assert first.cost["tool_calls"] == 0 and first.error is None
