@@ -84,7 +84,7 @@ def offline_db(monkeypatch):
     async def create_database(version, base=None, *, replace=False):
         pass
 
-    def dump(dsn, path):
+    async def dump(dsn, path):
         path.write_bytes(b"PGDMP fake dump")
 
     monkeypatch.setattr(corpora, "create_database", create_database)
@@ -325,3 +325,48 @@ async def test_resume_refuses_another_corpus(tmp_path, dataset, store, web, offl
             make_orchestrator=lambda *args: RecordingOrchestrator(*args, store),
             git=CLEAN,
         )
+
+
+# ---- PostgreSQL client versions ----
+
+
+@pytest.fixture
+def pg_installs(tmp_path, monkeypatch):
+    """Fake pg_dump scripts: `install(folder, major)` makes one that reports `major`."""
+
+    def install(folder: str, major: int):
+        bin_dir = tmp_path / folder
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        tool = bin_dir / "pg_dump"
+        tool.write_text(f'#!/bin/sh\necho "pg_dump (PostgreSQL) {major}.2 (Ubuntu)"\n')
+        tool.chmod(0o755)
+        return str(tool)
+
+    monkeypatch.setattr(corpora, "PG_VERSIONED_BIN", str(tmp_path / "pg{major}"))
+    monkeypatch.setattr(corpora.shutil, "which", lambda name: None)
+    return install
+
+
+def test_the_tool_on_path_is_used_when_it_matches(pg_installs, monkeypatch):
+    on_path = pg_installs("bin", 16)
+    monkeypatch.setattr(corpora.shutil, "which", lambda name: on_path)
+    assert corpora.pg_tool("pg_dump", 16) == on_path
+
+
+def test_a_versioned_install_wins_over_a_newer_one_on_path(pg_installs, monkeypatch):
+    newer = pg_installs("bin", 17)
+    monkeypatch.setattr(corpora.shutil, "which", lambda name: newer)
+    matching = pg_installs("pg16", 16)
+    assert corpora.pg_tool("pg_dump", 16) == matching
+
+
+def test_a_mismatched_client_is_refused_with_a_hint(pg_installs, monkeypatch):
+    newer = pg_installs("bin", 17)
+    monkeypatch.setattr(corpora.shutil, "which", lambda name: newer)
+    with pytest.raises(CorpusError, match=r"PostgreSQL 16 .*version 17.*postgresql-client-16"):
+        corpora.pg_tool("pg_dump", 16)
+
+
+def test_a_missing_client_is_refused(pg_installs):
+    with pytest.raises(CorpusError, match="apt install postgresql-client-16"):
+        corpora.pg_tool("pg_dump", 16)

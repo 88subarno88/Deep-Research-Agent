@@ -76,5 +76,12 @@ jobs:
           uv venv
           uv pip install -r "$RUNNER_TEMP/requirements-ci.txt"
 
+      # The corpus dump/restore test needs pg_dump and pg_restore of the
+      # server's major version (16); the runner's default client is newer.
+      - name: Install the PostgreSQL 16 client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-16
+
       - name: Integration tests
         run: make test-integration RUN="uv run --no-sync"

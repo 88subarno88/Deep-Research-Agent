@@ -227,7 +227,7 @@ async def build(
             f"{len(missing)} questions couldn't be planned ({', '.join(sorted(missing)[:5])}"
             f"{', ...' if len(missing) > 5 else ''}); fix the cause and run again with --resume"
         )
-    corpus.dump(corpus.database_url(version, base_url), paths.dump)
+    await corpus.dump(corpus.database_url(version, base_url), paths.dump)
     manifest |= {
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "counts": {k: stats[k] for k in ("sources", "documents", "chunks")},

@@ -57,7 +57,7 @@ async def test_dump_and_restore_keep_the_corpus_identical(version, tmp_path):
     await _admin(f'CREATE DATABASE "{corpora.database_name(version)}_src"')
     stats = await _fill(source)
     files = corpora.files(version, tmp_path)
-    corpora.dump(source, files.dump)
+    await corpora.dump(source, files.dump)
     manifest = {
         "version": version,
         "finished_at": "2026-12-07T00:00:00+00:00",

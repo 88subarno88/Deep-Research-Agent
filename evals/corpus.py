@@ -162,43 +162,59 @@ async def create_database(version: str, base: str | None = None, *, replace: boo
     await _admin(f'CREATE DATABASE "{name}"', base)
 
 
-def _pg_tool(name: str) -> str:
-    path = shutil.which(name)
-    if path is None:
-        raise CorpusError(
-            f"{name} isn't installed. It must be PostgreSQL 16 or newer to match the "
-            "server: on Ubuntu, apt install postgresql-client-16"
-        )
-    return path
+# Debian and Ubuntu install each PostgreSQL major version's tools here.
+PG_VERSIONED_BIN = "/usr/lib/postgresql/{major}/bin"
 
 
-def dump(dsn: str, path: Path) -> None:
+def _tool_major(path: str) -> int | None:
+    """16 for "pg_dump (PostgreSQL) 16.15 (Ubuntu ...)"."""
+    out = subprocess.run([path, "--version"], capture_output=True, text=True).stdout
+    match = re.search(r"\)\s+(\d+)", out)
+    return int(match.group(1)) if match else None
+
+
+def pg_tool(name: str, server_major: int) -> str:
+    """The pg_dump or pg_restore whose major version matches the server's.
+
+    A newer pg_dump writes settings an older server rejects: pg_dump 17's
+    dumps set transaction_timeout, and restoring one into PostgreSQL 16 fails.
+    So the versioned install is tried first, then the one on PATH.
+    """
+    found = []
+    for path in (str(Path(PG_VERSIONED_BIN.format(major=server_major)) / name), shutil.which(name)):
+        if path and Path(path).is_file():
+            major = _tool_major(path)
+            if major == server_major:
+                return path
+            found.append(f"{path} is version {major}")
+    raise CorpusError(
+        f"{name} must be PostgreSQL {server_major} to match the server"
+        + (f" ({'; '.join(found)})" if found else "")
+        + f". On Ubuntu: apt install postgresql-client-{server_major}"
+    )
+
+
+async def server_major(dsn: str) -> int:
+    conn = await asyncpg.connect(dsn)
+    try:
+        return int(await conn.fetchval("SHOW server_version_num")) // 10_000
+    finally:
+        await conn.close()
+
+
+async def dump(dsn: str, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            _pg_tool("pg_dump"),
-            "--format=custom",
-            "--no-owner",
-            "--no-privileges",
-            f"--dbname={dsn}",
-            f"--file={path}",
-        ],
-        check=True,
+    tool = pg_tool("pg_dump", await server_major(dsn))
+    args = [tool, "--format=custom", "--no-owner", "--no-privileges"]
+    await asyncio.to_thread(
+        subprocess.run, [*args, f"--dbname={dsn}", f"--file={path}"], check=True
     )
 
 
-def pg_restore(dsn: str, path: Path) -> None:
-    subprocess.run(
-        [
-            _pg_tool("pg_restore"),
-            "--no-owner",
-            "--no-privileges",
-            "--exit-on-error",
-            f"--dbname={dsn}",
-            str(path),
-        ],
-        check=True,
-    )
+async def pg_restore(dsn: str, path: Path) -> None:
+    tool = pg_tool("pg_restore", await server_major(dsn))
+    args = [tool, "--no-owner", "--no-privileges", "--exit-on-error"]
+    await asyncio.to_thread(subprocess.run, [*args, f"--dbname={dsn}", str(path)], check=True)
 
 
 async def restore(
@@ -218,7 +234,7 @@ async def restore(
     if file_sha256(dump_file) != manifest["dump"]["sha256"]:
         raise CorpusError(f"{dump_file} doesn't match the sha256 in the manifest")
     await create_database(version, base, replace=replace)
-    pg_restore(database_url(version, base), dump_file)
+    await pg_restore(database_url(version, base), dump_file)
     return await verify_database(version, manifest, base)
 
 
