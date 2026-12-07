@@ -14,7 +14,10 @@ Benchmarks then run in frozen mode on that database (generate --corpus v1),
 with the saved plans, so strategies differ only in how they retrieve.
 
 Building takes hours. --resume continues an interrupted build at the same
-commit; questions already in the plans file are skipped.
+commit; questions already in the plans file are skipped. If Tavily fails (no
+key, quota used up), the build stops without saving the question it was on:
+fix the key and --resume, rather than get a corpus that is silently thinner
+for the questions built last.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from evals import corpus
 from evals.corpus import CORPUS_DIR, CorpusError
 from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
 from evals.generate import REPO_ROOT, DirtyTreeError, agent_model, git_state, redacted_settings
+from src.agents.worker import SourceUnavailable
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.memory.store import MemoryStore
@@ -74,6 +78,8 @@ async def research_all(
             workers = []
             try:
                 workers = await orch.run_workers(plan, cost)
+            except SourceUnavailable:
+                raise  # stops the build; this question isn't saved
             except Exception as exc:  # noqa: BLE001 - recorded; the plan is still kept
                 log.exception("research failed on %s", row["id"])
                 error = f"{type(exc).__name__}: {exc}"
@@ -102,7 +108,15 @@ async def research_all(
                     f.write(json.dumps(line) + "\n")
                 written.append(line)
 
-    await asyncio.gather(*(one(i, row) for i, row in enumerate(todo)))
+    try:
+        # TaskGroup, not gather: a stopped build cancels the questions in flight.
+        async with asyncio.TaskGroup() as group:
+            for i, row in enumerate(todo):
+                group.create_task(one(i, row))
+    except* SourceUnavailable as stopped:
+        raise CorpusError(
+            f"{stopped.exceptions[0]}. The build stopped; fix it and run again with --resume"
+        ) from None
     return written
 
 

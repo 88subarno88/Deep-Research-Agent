@@ -14,7 +14,9 @@ Flow (a corrective-RAG loop):
 Modes:
   live    the loop above (the default)
   build   building a frozen corpus: always fetch, even when memory already has
-          good matches, so every sub-question's pages end up in the corpus
+          good matches, so every sub-question's pages end up in the corpus.
+          Tavily failing (no key, quota used up) stops the build instead of
+          quietly building the rest of the corpus without web pages
   frozen  benchmarking on a frozen corpus: retrieve from memory only. No web,
           no grading, no rewritten queries, so two strategies see the same
           corpus and differ only in how they rank it. The corrective loop's
@@ -56,6 +58,10 @@ WORKER_MODES = ("live", "build", "frozen")
 
 class FetchForbidden(RuntimeError):
     """Something tried to reach the web in frozen mode."""
+
+
+class SourceUnavailable(RuntimeError):
+    """A corpus build lost its web search; the build must stop, not degrade."""
 
 
 @dataclass
@@ -201,6 +207,8 @@ class Worker:
         worker.
         """
         if not settings.tavily_api_key:
+            if self.mode == "build":
+                raise SourceUnavailable("TAVILY_API_KEY is not set; a corpus build needs it")
             _warn_once("TAVILY_API_KEY is not set; searching Wikipedia and arXiv only")
             notes.append("no Tavily key: Wikipedia and arXiv only")
             return []
@@ -208,6 +216,8 @@ class Worker:
         try:
             return await tavily_search(query, max_results=5, include_raw=True)
         except Exception as exc:  # noqa: BLE001 - fall back to the other sources
+            if self.mode == "build":
+                raise SourceUnavailable(f"Tavily search failed: {exc!r}") from exc
             log.warning("Tavily search failed (%r); using Wikipedia and arXiv only", exc)
             notes.append("Tavily failed: Wikipedia and arXiv only")
             return []

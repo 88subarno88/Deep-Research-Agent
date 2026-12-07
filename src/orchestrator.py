@@ -28,7 +28,13 @@ from pathlib import Path
 
 from src.agents.planner import Plan, plan_query
 from src.agents.synthesizer import Report, synthesize
-from src.agents.worker import WORKER_MODES, FetchForbidden, Worker, WorkerResult
+from src.agents.worker import (
+    WORKER_MODES,
+    FetchForbidden,
+    SourceUnavailable,
+    Worker,
+    WorkerResult,
+)
 from src.config import settings
 from src.memory.retrieval import RETRIEVAL_STRATEGIES, Retriever
 from src.memory.store import MemoryStore
@@ -147,7 +153,8 @@ class Orchestrator:
         A worker that raises is logged and replaced by an empty result with a
         note, so one bad sub-question doesn't sink the report. BudgetExceeded
         is different: it cancels the rest of the wave and ends the run, and so
-        does FetchForbidden, which means the frozen-corpus guarantee is broken.
+        do FetchForbidden (the frozen-corpus guarantee is broken) and
+        SourceUnavailable (a corpus build lost its web search).
         """
         worker = Worker(
             self.store,
@@ -165,7 +172,7 @@ class Orchestrator:
         async def guarded(question: str) -> WorkerResult:
             try:
                 return await worker.run(question)
-            except (BudgetExceeded, FetchForbidden):
+            except (BudgetExceeded, FetchForbidden, SourceUnavailable):
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate one sub-question's failure
                 log.exception("worker failed on %r", question)
@@ -183,7 +190,7 @@ class Orchestrator:
                 # running on and spending tokens in the background.
                 async with asyncio.TaskGroup() as group:
                     tasks = {sid: group.create_task(guarded(by_id[sid].question)) for sid in ready}
-            except* (BudgetExceeded, FetchForbidden) as group_error:
+            except* (BudgetExceeded, FetchForbidden, SourceUnavailable) as group_error:
                 raise group_error.exceptions[0] from None
             for sid, task in tasks.items():
                 results[sid] = task.result()

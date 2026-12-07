@@ -29,10 +29,21 @@ def dataset(tmp_path):
     return path
 
 
+class Web(list):
+    """The queries searched. Tavily finds nothing (or raises `tavily_error`);
+    Wikipedia returns one page per query, whose text repeats the query."""
+
+    tavily_error: Exception | None = None
+
+
 @pytest.fixture
 def web(monkeypatch):
-    """Wikipedia only: one page per query, whose text repeats the query."""
-    queries: list[str] = []
+    queries = Web()
+
+    async def tavily_search(query, max_results, include_raw):
+        if queries.tavily_error:
+            raise queries.tavily_error
+        return []
 
     async def wikipedia_search(query):
         queries.append(query)
@@ -42,7 +53,8 @@ def web(monkeypatch):
     async def nothing(*args, **kwargs):
         return []
 
-    monkeypatch.setattr(settings, "tavily_api_key", "")
+    monkeypatch.setattr(settings, "tavily_api_key", "test-key")
+    monkeypatch.setattr(worker_module, "tavily_search", tavily_search)
     monkeypatch.setattr(worker_module, "wikipedia_search", wikipedia_search)
     monkeypatch.setattr(worker_module, "arxiv_search", nothing)
     return queries
@@ -164,6 +176,29 @@ async def test_a_question_that_cant_be_planned_is_retried_on_resume(
         "q003",
     ]
     assert manifest["build"]["questions"] == 3
+
+
+async def test_a_tavily_failure_stops_the_build_until_resumed(
+    tmp_path, dataset, store, web, offline_db, monkeypatch
+):
+    web.tavily_error = RuntimeError("432 usage limit exceeded")
+    with pytest.raises(CorpusError, match="432 usage limit.*--resume"):
+        await _build(tmp_path, dataset, store)
+    files = corpora.files("v1", tmp_path / "corpus")
+    assert corpora.read_plan_rows(files.plans) == []  # nothing saved without Tavily
+    assert not files.dump.exists()
+
+    web.tavily_error = None
+    manifest = await _build(tmp_path, dataset, store, resume=True)
+    assert manifest["build"]["questions"] == 3 and manifest["build"]["errors"] == 0
+
+
+async def test_a_build_without_a_tavily_key_stops(
+    tmp_path, dataset, store, web, offline_db, monkeypatch
+):
+    monkeypatch.setattr(settings, "tavily_api_key", "")
+    with pytest.raises(CorpusError, match="TAVILY_API_KEY is not set"):
+        await _build(tmp_path, dataset, store)
 
 
 async def test_an_existing_version_is_not_overwritten(tmp_path, dataset, store, web, offline_db):
