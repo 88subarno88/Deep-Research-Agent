@@ -1,0 +1,79 @@
+{
+  "version": "v1",
+  "created_at": "2026-12-07T16:02:26+00:00",
+  "finished_at": "2026-12-07T16:53:12+00:00",
+  "command": "python -m evals.build_corpus --version v1 --replace",
+  "git": {
+    "commit": "9f96edac7e0448ed6d8181640049e891e5a12071",
+    "dirty": false,
+    "allow_dirty": false
+  },
+  "dataset": {
+    "path": "evals/dataset.jsonl",
+    "sha256": "6aaf504d5972297fad4b32355ca538334ac64decb96eb16aecf5ddde204aaca7",
+    "questions": 78,
+    "limit": null
+  },
+  "provider": "ollama",
+  "agent_model": "qwen2.5:7b",
+  "embedding_model": "BAAI/bge-small-en-v1.5",
+  "build_strategy": "hybrid",
+  "settings": {
+    "gemini_api_key": "",
+    "gemini_api_keys": "",
+    "tavily_api_key": "<set>",
+    "anthropic_api_key": "",
+    "database_url": "postgresql://***@localhost:5433/research",
+    "primary_provider": "ollama",
+    "gemini_model": "gemini-2.5-flash",
+    "ollama_model": "qwen2.5:7b",
+    "ollama_base_url": "http://localhost:11434",
+    "anthropic_model": "claude-haiku-5-5",
+    "anthropic_effort": "medium",
+    "ollama_num_ctx": 12288,
+    "synth_max_output_tokens": 2048,
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "embedding_dim": 384,
+    "embedding_query_prefix": "Represent this sentence for searching relevant passages: ",
+    "reranker_model": "BAAI/bge-reranker-base",
+    "chunk_size_tokens": 500,
+    "chunk_overlap_tokens": 50,
+    "max_page_chars": 200000,
+    "refetch_after_days": 7.0,
+    "retrieval_k": 5,
+    "overfetch_k": 20,
+    "rrf_k": 60,
+    "memory_hit_threshold": 0.78,
+    "max_subquestions": 6,
+    "max_corrective_retries": 1,
+    "eval_concurrency": 2,
+    "max_tokens_per_query": 120000,
+    "log_level": "INFO",
+    "langfuse_public_key": "",
+    "langfuse_secret_key": "",
+    "langfuse_host": "http://localhost:3000"
+  },
+  "counts": {
+    "sources": 1977,
+    "documents": 1977,
+    "chunks": 22590
+  },
+  "chunk_fingerprint": "62450d5f0aa5f34f9d1e7d0995e9a7c9",
+  "dump": {
+    "file": "corpus_v1.dump",
+    "sha256": "926c4205ad6ecba709b99b3f2dffac98a7363e41df93310d2bae7beb508e5a1d",
+    "bytes": 70139767
+  },
+  "plans": {
+    "file": "plans_v1.jsonl",
+    "sha256": "3da6a7e42f77864fd4d9535686234fa681b48781e8b106772c8a8f1e8a233498"
+  },
+  "build": {
+    "questions": 78,
+    "errors": 0,
+    "subquestions": 254,
+    "llm_calls": 481,
+    "tool_calls": 1235,
+    "seconds": 6014.7
+  }
+}
