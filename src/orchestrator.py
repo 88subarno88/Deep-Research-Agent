@@ -36,7 +36,7 @@ from src.agents.worker import (
     WorkerResult,
 )
 from src.config import settings
-from src.memory.retrieval import RETRIEVAL_STRATEGIES, Retriever
+from src.memory.retrieval import RETRIEVAL_STRATEGIES, Retriever, load_reranker
 from src.memory.store import MemoryStore
 from src.memory.store import store as default_store
 from src.models.embeddings import EmbeddingClient
@@ -103,6 +103,8 @@ class Orchestrator:
             return  # never touches the database
         await self.store.init_schema()
         await self.store.check_embedding_model(self.embedder.model_name)
+        if self.strategy == "rerank":
+            load_reranker()  # fail before the first question, not inside a worker
 
     @trace("orchestrator.run")
     async def run(self, query: str) -> RunResult:
