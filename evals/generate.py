@@ -217,6 +217,8 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
             for wr in result.worker_results
         ],
         "cost": result.cost,
+        "trace_id": result.trace_id,
+        "timings": result.timings,
     }
 
 

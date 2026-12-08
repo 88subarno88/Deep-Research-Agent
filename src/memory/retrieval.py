@@ -25,6 +25,7 @@ from functools import lru_cache
 from src.config import settings
 from src.memory.store import MemoryStore, Retrieved
 from src.models.embeddings import EmbeddingClient
+from src.observability import span
 
 RETRIEVAL_STRATEGIES = ("dense_only", "hybrid", "rerank")
 
@@ -86,17 +87,19 @@ class Retriever:
             raise ValueError(
                 f"unknown retrieval strategy {strategy!r}; expected one of {RETRIEVAL_STRATEGIES}"
             )
-        if strategy == "dense_only":
+        with span("embed", kind="query"):
             qvec = await self.embedder.embed_query_async(query)
-            chunks = await self.store.dense_search(qvec, settings.retrieval_k)
+        if strategy == "dense_only":
+            with span("retrieve", strategy=strategy):
+                chunks = await self.store.dense_search(qvec, settings.retrieval_k)
             return RetrievalResult(chunks, "dense_only")
 
         # hybrid + rerank both start by over-fetching from both arms in parallel.
-        qvec = await self.embedder.embed_query_async(query)
-        dense, sparse = await asyncio.gather(
-            self.store.dense_search(qvec, settings.overfetch_k),
-            self.store.keyword_search(query, settings.overfetch_k),
-        )
+        with span("retrieve", strategy=strategy):
+            dense, sparse = await asyncio.gather(
+                self.store.dense_search(qvec, settings.overfetch_k),
+                self.store.keyword_search(query, settings.overfetch_k),
+            )
         fused = _rrf_fuse(dense, sparse, k=settings.rrf_k)
 
         if strategy == "hybrid":
@@ -111,7 +114,8 @@ class Retriever:
             return candidates
         model = load_reranker()
         pairs = [(query, c.content) for c in candidates]
-        scores = await asyncio.to_thread(model.predict, pairs)
+        with span("rerank", candidates=len(pairs)):
+            scores = await asyncio.to_thread(model.predict, pairs)
         for c, s in zip(candidates, scores, strict=True):
             c.score = float(s)
         return sorted(candidates, key=lambda c: c.score, reverse=True)

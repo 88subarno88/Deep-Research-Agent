@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.agents.planner import Plan, plan_query
@@ -45,7 +45,16 @@ from src.memory.store import store as default_store
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
 from src.models.roles import RoleModels
-from src.observability import BudgetExceeded, CostTracker, trace
+from src.observability import (
+    BudgetExceeded,
+    CostTracker,
+    root_span,
+    run_spans,
+    span,
+    stage_timings,
+    trace_id_hex,
+    traced,
+)
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +74,8 @@ class RunResult:
     cost: dict
     strategy: str
     error: str | None = None
+    trace_id: str | None = None
+    timings: dict = field(default_factory=dict)  # stage -> wall_s, busy_s, count
 
 
 class Orchestrator:
@@ -118,8 +129,22 @@ class Orchestrator:
         if self.strategy == "rerank":
             load_reranker()  # fail before the first question, not inside a worker
 
-    @trace("orchestrator.run")
     async def run(self, query: str) -> RunResult:
+        """One question, as its own trace: the result carries the trace id and
+        the time spent in each stage (src/observability.py)."""
+        with root_span("run", strategy=self.strategy, mode=self.mode, question=query) as root:
+            trace_id = root.get_span_context().trace_id
+            run_spans.watch(trace_id)
+            try:
+                result = await self._run(query)
+            except BaseException:
+                run_spans.pop(trace_id)
+                raise
+        result.trace_id = trace_id_hex(root)
+        result.timings = stage_timings(run_spans.pop(trace_id))
+        return result
+
+    async def _run(self, query: str) -> RunResult:
         cost = CostTracker()
         plan = Plan(subquestions=[])
         worker_results: list[WorkerResult] = []
@@ -145,12 +170,13 @@ class Orchestrator:
     async def plan(self, query: str, cost: CostTracker) -> Plan:
         """The saved plan for this question, if there are saved plans; else the planner's."""
         if self.plans is None:
-            return await plan_query(query, self.models.planner, cost)
+            with span("plan"):
+                return await plan_query(query, self.models.planner, cost)
         if query not in self.plans:
             raise KeyError(f"no saved plan for {query!r}")
         return self.plans[query].model_copy(deep=True)
 
-    @trace("closed_book")
+    @traced("synthesize", closed_book=True)
     async def _answer_closed_book(self, query: str, cost: CostTracker) -> Report:
         resp = await self.models.synth.generate(
             query,

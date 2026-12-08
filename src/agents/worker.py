@@ -37,7 +37,7 @@ from src.memory.retrieval import Retriever
 from src.memory.store import MemoryStore, Retrieved, content_hash
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
-from src.observability import BudgetExceeded, CostTracker, trace
+from src.observability import BudgetExceeded, CostTracker, span
 from src.tools.scrape import scrape_url
 from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedia_search
 
@@ -105,8 +105,11 @@ class Worker:
         self.strategy = retrieval_strategy
         self.mode = mode
 
-    @trace("worker")
     async def run(self, sub_question: str) -> WorkerResult:
+        with span("worker", sub_question=sub_question, mode=self.mode):
+            return await self._run(sub_question)
+
+    async def _run(self, sub_question: str) -> WorkerResult:
         result = WorkerResult(sub_question=sub_question, chunks=[])
         query = sub_question
 
@@ -172,7 +175,8 @@ class Worker:
         # Wikipedia: reliable, never blocked. Also the fallback when Tavily fails.
         try:
             self.cost.record_tool("wikipedia")
-            wiki = await wikipedia_search(query)
+            with span("search", source="wikipedia"):
+                wiki = await wikipedia_search(query)
             if wiki and wiki.raw_content:
                 docs.append((wiki.url, wiki.title, wiki.raw_content))
         except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
@@ -182,17 +186,20 @@ class Worker:
         # arXiv: primary sources for ML/retrieval topics.
         try:
             self.cost.record_tool("arxiv")
-            for paper in await arxiv_search(query, max_results=2):
+            with span("search", source="arxiv"):
+                papers = await arxiv_search(query, max_results=2)
+            for paper in papers:
                 if paper.raw_content:
                     docs.append((paper.url, paper.title, paper.raw_content))
         except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
             log.warning("arXiv search failed: %r", exc)
             notes.append("arXiv search failed")
 
-        fresh = await self.store.fresh_urls(
-            [url for url, _, _ in docs] + [url for url, _ in to_scrape],
-            settings.refetch_after_days,
-        )
+        with span("store", op="fresh_urls"):
+            fresh = await self.store.fresh_urls(
+                [url for url, _, _ in docs] + [url for url, _ in to_scrape],
+                settings.refetch_after_days,
+            )
         if fresh:
             log.debug("skipping %d recently fetched URLs", len(fresh))
         docs = [d for d in docs if d[0] not in fresh]
@@ -202,7 +209,8 @@ class Worker:
         if to_scrape:
             self.cost.record_tool("scrape")
             for url, title in to_scrape:
-                page = await scrape_url(url)
+                with span("scrape", url=url):
+                    page = await scrape_url(url)
                 if page and page.text.strip():
                     docs.append((page.url, page.title or title, page.text))
 
@@ -224,7 +232,8 @@ class Worker:
             return []
         self.cost.record_tool("tavily_search")
         try:
-            return await tavily_search(query, max_results=5, include_raw=True)
+            with span("search", source="tavily"):
+                return await tavily_search(query, max_results=5, include_raw=True)
         except Exception as exc:  # noqa: BLE001 - fall back to the other sources
             if self.mode == "build":
                 raise SourceUnavailable(f"Tavily search failed: {exc!r}") from exc
@@ -256,24 +265,28 @@ class Worker:
                 text = text[: settings.max_page_chars]
             if not text.strip():
                 continue
-            if await self.store.document_hash(url) == content_hash(text):
-                await self.store.touch_source(url)
-                continue
-            chunks = chunk_text(
-                text,
-                count_tokens=self.embedder.count_tokens,
-                metadata={"url": url, "title": title},
-            )
+            with span("store", op="document_hash"):
+                if await self.store.document_hash(url) == content_hash(text):
+                    await self.store.touch_source(url)
+                    continue
+            with span("chunk", chars=len(text)):
+                chunks = chunk_text(
+                    text,
+                    count_tokens=self.embedder.count_tokens,
+                    metadata={"url": url, "title": title},
+                )
             if not chunks:
                 continue
-            embeddings = await self.embedder.embed_async([c.content for c in chunks])
-            status = await self.store.upsert_document(
-                url=url,
-                title=title,
-                content=text,
-                chunks=chunks,
-                embeddings=embeddings,
-            )
+            with span("embed", kind="documents", chunks=len(chunks)):
+                embeddings = await self.embedder.embed_async([c.content for c in chunks])
+            with span("store", op="upsert", chunks=len(chunks)):
+                status = await self.store.upsert_document(
+                    url=url,
+                    title=title,
+                    content=text,
+                    chunks=chunks,
+                    embeddings=embeddings,
+                )
             log.debug("%s %s (%d chunks)", status, url, len(chunks))
 
     async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> GraderVerdict:
@@ -284,9 +297,10 @@ class Worker:
         context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
         prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         try:
-            return await self.llm.generate_structured(
-                prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
-            )
+            with span("grade"):
+                return await self.llm.generate_structured(
+                    prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
+                )
         except BudgetExceeded:
             raise
         except Exception as exc:  # noqa: BLE001
