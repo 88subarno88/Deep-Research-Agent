@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import pytest
 
+from src.config import settings
+from src.memory import retrieval
 from src.memory.chunker import Chunk
 from src.memory.retrieval import Retriever, _rrf_fuse
 from src.memory.store import Retrieved
+from src.orchestrator import Orchestrator
+from tests.fakes import FakeLLM
 
 
 def _r(chunk_id: int, score: float = 0.0) -> Retrieved:
@@ -73,3 +77,67 @@ async def test_hybrid_strategy_uses_both_arms(fake_store, fake_embedder):
     urls = [c.source_url for c in result.chunks]
     assert result.strategy == "hybrid"
     assert set(urls[:2]) == {"https://example.org/bm25", "https://example.org/dense"}
+
+
+# ---- rerank ----
+
+
+class FakeCrossEncoder:
+    """Scores a passage by how often it says "fusion"."""
+
+    def predict(self, pairs):
+        return [text.count("fusion") for _, text in pairs]
+
+
+@pytest.fixture
+def reranker(monkeypatch):
+    loads = []
+
+    def load(model_name, device):
+        loads.append((model_name, device))
+        return FakeCrossEncoder()
+
+    monkeypatch.setattr(retrieval, "_load_reranker", load)
+    return loads
+
+
+async def test_rerank_orders_the_shortlist_by_cross_encoder_score(
+    fake_store, fake_embedder, reranker
+):
+    texts = ["rank fusion basics", "fusion fusion fusion in depth", "fusion twice: fusion"]
+    for i, text in enumerate(texts):
+        await fake_store.upsert_document(
+            f"https://{i}.example", None, text, [Chunk(text, 3)], fake_embedder.embed([text])
+        )
+
+    result = await Retriever(fake_store, fake_embedder).retrieve("rank fusion", "rerank")
+
+    assert [c.content for c in result.chunks] == [texts[1], texts[2], texts[0]]
+    assert [c.score for c in result.chunks] == [3.0, 2.0, 1.0]
+    assert reranker == [(settings.reranker_model, "cpu")]  # CPU by default
+
+
+async def test_a_reranker_that_cant_load_is_an_error_not_hybrid(
+    fake_store, fake_embedder, monkeypatch
+):
+    # Regression: loading on a full GPU failed, and rerank quietly returned
+    # hybrid's order, so the benchmark would have compared hybrid with itself.
+    def load(model_name, device):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(retrieval, "_load_reranker", load)
+    await fake_store.upsert_document(
+        "https://a.example",
+        None,
+        "rank fusion",
+        [Chunk("rank fusion", 2)],
+        fake_embedder.embed(["rank fusion"]),
+    )
+    with pytest.raises(retrieval.RerankerUnavailable, match="out of memory.*RERANKER_DEVICE"):
+        await Retriever(fake_store, fake_embedder).retrieve("rank fusion", "rerank")
+
+    orch = Orchestrator(
+        fake_store, retrieval_strategy="rerank", embedder=fake_embedder, llm=FakeLLM("x")
+    )
+    with pytest.raises(retrieval.RerankerUnavailable):
+        await orch.setup()  # before the first question

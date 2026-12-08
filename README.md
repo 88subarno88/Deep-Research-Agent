@@ -17,49 +17,182 @@ table so you can see what each upgrade actually bought.
 
 ## Headline result
 
-> **Being re-measured.** An audit found problems in the pipeline and the eval
-> harness that bias the numbers in this section and the benchmark table below.
-> They are kept for reference only; see
-> [evals/results/legacy/README.md](evals/results/legacy/README.md) for what's
-> wrong. New results will replace them.
+Benchmark v1: four retrieval strategies, the same 78 questions, 3 runs each, on
+a frozen corpus of 22,590 chunks. The agent is `qwen2.5:7b` on a laptop GPU;
+Claude Haiku judges the answers.
 
-Adding **hybrid retrieval** (vector search + keyword search, fused together)
-raised faithfulness from **0.30 to 0.47** and cut the hallucination rate from
-**0.70 to 0.53** compared to a plain vector-search baseline.
+- **Retrieving at all is what matters.** Retrieval raises correctness from
+  **0.45** (closed book) to **0.67** (+0.22, 95% CI [+0.13, +0.31]), and
+  **71–72%** of the answers' factual sentences are supported by the passages
+  they cite.
+- **How the chunks are ranked barely matters.** `dense_only`, `hybrid` and
+  `rerank` are within 0.02 of each other on correctness and faithfulness, and
+  every difference's confidence interval includes zero. Hybrid search, the
+  previous version of this README's headline win, doesn't beat plain vector
+  search here.
+- **Reranking may buy citation recall, and costs 46% more time.** `rerank`
+  cites a required source about twice as often as `hybrid` (0.14 against 0.07,
+  difference CI [−0.00, +0.15], not significant after correction), and adds
+  23 s per answer.
+- **Retrieval hurts on unanswerable questions:** they score 0.92 without
+  retrieval and 0.74–0.78 with it.
 
-Adding a **cross-encoder reranker** on top did **not** improve quality on this
-set of conceptual questions, and it made each query about **2.4× slower**. That
-is a real, measured finding (explained in the report section below), not a bug.
-
-The whole pipeline runs **fully locally** on a single laptop GPU with a local
-model (qwen2.5:7b via Ollama), so the **API cost is effectively zero**.
+The whole pipeline runs **locally** on one 6 GB laptop GPU, so the agent costs
+nothing in API fees. [What was wrong with the old numbers](#what-was-wrong-with-the-old-numbers)
+explains why they changed.
 
 ---
 
 ## Benchmark
 
 <!-- results:start -->
-_No results from the new eval harness yet. `python -m evals.compare --write-readme`
-fills in this section from judged runs._
+| Strategy | Runs | Errors | Correctness ↑ | Faithfulness ↑ | Answers w/ unsupported claim ↓ | Citation recall ↑ | Citation precision ↑ | Invalid markers ↓ | Latency (s) ↓ |
+|---|---|---|---|---|---|---|---|---|---|
+| `closed_book` | 3 | 0% of 78 | 0.45 [0.37, 0.52] (n=78) | 0.00 [0.00, 0.00] (n=73) | 0.90 [0.83, 0.95] (n=78) | 0.00 [0.00, 0.00] (n=48) | – | – | 13.1 [11.7, 14.4] (n=78) |
+| `dense_only` | 3 | 0% of 78 | 0.67 [0.61, 0.73] (n=78) | 0.71 [0.66, 0.75] (n=76) | 0.79 [0.72, 0.87] (n=78) | 0.08 [0.02, 0.16] (n=48) | 0.81 [0.78, 0.85] (n=75) | 0.00 [0.00, 0.00] (n=78) | 48.6 [45.7, 52.0] (n=78) |
+| `hybrid` | 3 | 0% of 78 | 0.66 [0.61, 0.72] (n=78) | 0.72 [0.68, 0.77] (n=76) | 0.75 [0.67, 0.82] (n=78) | 0.07 [0.01, 0.15] (n=48) | 0.83 [0.80, 0.86] (n=74) | 0.00 [0.00, 0.00] (n=78) | 48.7 [45.3, 51.9] (n=78) |
+| `rerank` | 3 | 0% of 78 | 0.68 [0.63, 0.73] (n=78) | 0.72 [0.67, 0.76] (n=76) | 0.78 [0.71, 0.85] (n=78) | 0.14 [0.06, 0.23] (n=48) | 0.80 [0.76, 0.84] (n=75) | 0.01 [0.00, 0.02] (n=78) | 71.2 [66.4, 76.0] (n=78) |
+
+Each question's score is its mean over the strategy's runs; the table gives the mean over questions, with 95% bootstrap CIs (resampling questions) in brackets. Errors: the mean share of questions a run crashed on. ↑ higher is better, ↓ lower is better. Citation recall covers only questions that list required sources.
+
+| Comparison | Metric | Pairs | Δ mean [95% CI] | p boot (Holm) | p Wilcoxon (Holm) |
+|---|---|---|---|---|---|
+| `closed_book` → `dense_only` | Correctness | 78 | +0.22 [+0.13, +0.31] | 0.019 | <0.001 |
+| `closed_book` → `dense_only` | Faithfulness | 72 | +0.70 [+0.66, +0.75] | 0.019 | <0.001 |
+| `closed_book` → `dense_only` | Answers w/ unsupported claim | 78 | -0.11 [-0.18, -0.03] | 0.165 | 0.122 |
+| `closed_book` → `dense_only` | Citation recall | 48 | +0.08 [+0.02, +0.16] | 0.266 | 0.370 |
+| `closed_book` → `dense_only` | Latency (s) | 78 | +35.6 [+33.2, +38.3] | 0.019 | <0.001 |
+| `dense_only` → `hybrid` | Correctness | 78 | -0.00 [-0.04, +0.03] | 1.000 | 1.000 |
+| `dense_only` → `hybrid` | Faithfulness | 75 | +0.02 [-0.02, +0.06] | 1.000 | 1.000 |
+| `dense_only` → `hybrid` | Answers w/ unsupported claim | 78 | -0.04 [-0.12, +0.03] | 1.000 | 1.000 |
+| `dense_only` → `hybrid` | Citation recall | 48 | -0.01 [-0.08, +0.05] | 1.000 | 1.000 |
+| `dense_only` → `hybrid` | Citation precision | 73 | +0.02 [-0.02, +0.05] | 1.000 | 1.000 |
+| `dense_only` → `hybrid` | Invalid markers | 78 | +0.00 [+0.00, +0.00] | 1.000 | 1.000 |
+| `dense_only` → `hybrid` | Latency (s) | 78 | +0.0 [-1.9, +2.0] | 1.000 | 1.000 |
+| `hybrid` → `rerank` | Correctness | 78 | +0.02 [-0.01, +0.04] | 1.000 | 1.000 |
+| `hybrid` → `rerank` | Faithfulness | 75 | -0.02 [-0.06, +0.02] | 1.000 | 1.000 |
+| `hybrid` → `rerank` | Answers w/ unsupported claim | 78 | +0.03 [-0.06, +0.12] | 1.000 | 1.000 |
+| `hybrid` → `rerank` | Citation recall | 48 | +0.07 [-0.00, +0.15] | 1.000 | 1.000 |
+| `hybrid` → `rerank` | Citation precision | 74 | -0.03 [-0.08, +0.02] | 1.000 | 1.000 |
+| `hybrid` → `rerank` | Invalid markers | 78 | +0.01 [+0.00, +0.02] | 1.000 | 1.000 |
+| `hybrid` → `rerank` | Latency (s) | 78 | +22.6 [+19.0, +26.6] | 0.019 | <0.001 |
+
+Δ is the second strategy minus the first, on the questions both answered. p-values are Holm-corrected over all 19 tests in this table. With 1,000 resamples a bootstrap p-value can't go below 1/1,001, so here the corrected one can't go below 0.019; the Wilcoxon p-value has no such floor.
+
+Correctness by question type (number of questions in brackets):
+
+| Strategy | definition (30) | comparison (26) | multi hop (12) | unanswerable (10) |
+|---|---|---|---|---|
+| `closed_book` | 0.54 [0.44, 0.62] (n=30) | 0.27 [0.17, 0.38] (n=26) | 0.21 [0.08, 0.36] (n=12) | 0.92 [0.84, 0.97] (n=10) |
+| `dense_only` | 0.64 [0.55, 0.71] (n=30) | 0.73 [0.65, 0.80] (n=26) | 0.53 [0.35, 0.71] (n=12) | 0.76 [0.57, 0.93] (n=10) |
+| `hybrid` | 0.65 [0.57, 0.72] (n=30) | 0.68 [0.60, 0.75] (n=26) | 0.62 [0.46, 0.76] (n=12) | 0.74 [0.51, 0.94] (n=10) |
+| `rerank` | 0.67 [0.59, 0.74] (n=30) | 0.69 [0.61, 0.75] (n=26) | 0.63 [0.46, 0.78] (n=12) | 0.78 [0.60, 0.92] (n=10) |
+
+Run to run: each run's own mean, run by run.
+
+| Strategy | Correctness | Faithfulness | Answers w/ unsupported claim | Citation recall | Citation precision | Invalid markers | Latency (s) |
+|---|---|---|---|---|---|---|---|
+| `closed_book` | 0.45 / 0.45 / 0.44 | 0.00 / 0.00 / 0.00 | 0.90 / 0.90 / 0.91 | 0.00 / 0.00 / 0.00 | – | – | 13.2 / 12.7 / 13.3 |
+| `dense_only` | 0.69 / 0.65 / 0.67 | 0.70 / 0.72 / 0.72 | 0.79 / 0.77 / 0.82 | 0.08 / 0.08 / 0.08 | 0.82 / 0.80 / 0.82 | 0.00 / 0.00 / 0.00 | 49.4 / 48.6 / 47.9 |
+| `hybrid` | 0.68 / 0.64 / 0.67 | 0.71 / 0.74 / 0.73 | 0.82 / 0.68 / 0.76 | 0.08 / 0.06 / 0.06 | 0.82 / 0.83 / 0.85 | 0.00 / 0.00 / 0.00 | 51.2 / 47.0 / 47.8 |
+| `rerank` | 0.71 / 0.69 / 0.65 | 0.73 / 0.73 / 0.71 | 0.79 / 0.77 / 0.78 | 0.10 / 0.15 / 0.17 | 0.82 / 0.81 / 0.78 | 0.00 / 0.01 / 0.01 | 72.7 / 71.3 / 69.7 |
+
+- Judge: `claude-code/claude-haiku-5-5`.
+- Corpus: frozen `v1`.
+- `closed_book`: runs `20261207-204333-closed_book-ollama-2b91b2a`, `20261207-224528-closed_book-ollama-2b91b2a`, `20261208-004251-closed_book-ollama-2b91b2a`
+- `dense_only`: runs `20261207-205218-dense_only-ollama-2b91b2a`, `20261207-225352-dense_only-ollama-2b91b2a`, `20261208-005139-dense_only-ollama-2b91b2a`
+- `hybrid`: runs `20261207-212435-hybrid-ollama-2b91b2a`, `20261207-232539-hybrid-ollama-2b91b2a`, `20261208-012257-hybrid-ollama-2b91b2a`
+- `rerank`: runs `20261207-215806-rerank-ollama-2b91b2a`, `20261207-235628-rerank-ollama-2b91b2a`, `20261208-015414-rerank-ollama-2b91b2a`
 <!-- results:end -->
 
-### Legacy numbers (kept for reference)
+### What the numbers show
 
-All three configurations were scored on the same 50-question labelled set, using
-the same local model (`qwen2.5:7b`) for both the agent and the judge.
+- **Retrieval vs closed book.** Retrieval answers correctly much more often
+  overall, and most of all on comparison (0.27 → 0.68–0.73) and multi-hop
+  questions (0.21 → 0.53–0.63). Closed-book answers cite nothing, so their
+  faithfulness is 0 by definition: the gain there shows the answers became
+  checkable, not only that they became right.
+- **Ranking strategies are a tie.** Run to run, one strategy's correctness moves
+  by up to 0.06, more than the gaps between strategies. On this corpus and this
+  writer, better ranking of the top 5 chunks doesn't change the answer. The
+  writer, a 7B model, is the likely bottleneck: the same passages could support
+  a better answer.
+- **Required sources are rarely cited, and mostly because they aren't
+  retrieved.** 46 of the 51 required sources' sites are in the corpus (arXiv
+  has 465 documents in it). But a required site is among the sources the
+  writer sees in only about 27% of cases (all three strategies), and the writer
+  cites it in 24% (`hybrid`) to 56% (`rerank`) of those. Blog posts, cut into
+  many chunks, crowd out arXiv abstracts, which are one chunk each.
+- **Unanswerable questions.** Given passages on a nearby topic, the model
+  answers anyway more often than it does from memory alone. With 10 such
+  questions the intervals are wide, but the direction is the same for every
+  retrieval strategy.
+- **Latency.** Retrieval strategies take about 49 s per answer, against 13 s
+  closed book; `rerank` takes 71 s because the cross-encoder runs on the CPU (on
+  the GPU it doesn't fit next to the model).
 
-| Strategy            | Faithfulness | Answer Relevance | Citation Accuracy | Hallucination Rate | Avg Latency (s) |
-|---------------------|:------------:|:----------------:|:-----------------:|:------------------:|:---------------:|
-| `dense_only` (v2)   | 0.301        | 0.192            | 0.66              | 0.699              | 113             |
-| `hybrid` (v3)       | **0.467**    | **0.360**        | 0.64              | **0.533**          | **97**          |
-| `rerank` (v4)       | 0.458        | 0.348            | 0.66              | 0.542              | 230             |
+---
 
-Higher is better for everything **except** Hallucination Rate and Latency, where
-lower is better. The raw per-question results are stored in `evals/results/legacy/`
-(the `dense_only` row above doesn't match its file; the legacy README explains).
+## Methodology
 
-**Best configuration: hybrid retrieval.** It had the highest faithfulness and
-relevance, the lowest hallucination, and was actually the fastest of the three.
+- **Questions:** 78 hand-labelled questions of four types (definition 30,
+  comparison 26, multi-hop 12, unanswerable 10), each with a reference answer;
+  48 also list sources an answer should cite ([datasheet](evals/DATASHEET.md)).
+- **Frozen corpus and plans** ([ADR 0002](docs/adr/0002-frozen-corpus-and-plans.md)):
+  corpus `v1` was built once, at commit `9f96eda`, by running the live agent on
+  every question: 1,977 documents, 22,590 chunks, fingerprint
+  `62450d5f0aa5f34f9d1e7d0995e9a7c9` ([manifest](corpus/corpus_v1.manifest.json)).
+  Each question's plan (its sub-questions) was saved with it. In a benchmark run
+  the agent reads only that database with those plans: no web, no grading, no
+  rewritten queries. So strategies differ only in how they rank the same chunks.
+- **Strategies:** `closed_book` (no retrieval); `dense_only` (the 5 chunks
+  nearest by cosine, `bge-small-en-v1.5`); `hybrid` (20 from vector search and 20
+  from Postgres full-text search, fused with Reciprocal Rank Fusion, top 5);
+  `rerank` (`hybrid`'s 20 fused chunks re-scored by `bge-reranker-base`, top 5).
+- **Agent:** `qwen2.5:7b` through Ollama, 12,288-token context, temperature 0.1,
+  on an RTX 4050 with 6 GB; the reranker on the CPU; Ollama's prompt cache in
+  RAM turned off (it filled the 16 GB of RAM and the kernel killed Ollama).
+- **Runs:** 3 per strategy, made in turn (all four strategies, then again), from
+  a clean tree at commit `2b91b2a`. None of the 936 answers was an error. The
+  [results](evals/results/) name the run, code commit and command.
+- **Judge:** Claude Haiku 5.5, through Claude Code, a different model family
+  from the agent. Correctness: a 1–5 rating against the reference answer, mapped
+  to 0–1. Faithfulness: each factual sentence, split by code, checked against
+  only the passages it cites. Citation recall: which required sites the answer
+  cites. The judge isn't calibrated against human labels yet (that's next), so
+  read absolute scores with care; every strategy has the same judge, so the
+  comparisons are fair.
+- **Statistics:** each question's score is its mean over the three runs. The
+  95% CIs come from 1,000 bootstrap resamples of the questions; paired
+  differences are tested with a paired bootstrap and a Wilcoxon signed-rank
+  test, Holm-corrected over all 19 tests. `python -m evals.compare` makes every
+  table in the Benchmark section.
+- **Reproducing:** the corpus dump (67 MB of third-party page text) isn't
+  published; it's available on request. With it in `corpus/`, `make reproduce`
+  restores it and repeats the benchmark. Expect differences within the
+  run-to-run spread above, since the agent samples at temperature 0.1. Without
+  it, `make corpus CORPUS=v2` builds a new corpus from today's web, whose numbers
+  will differ.
+
+---
+
+## What was wrong with the old numbers
+
+An earlier version of this README reported that hybrid search raised
+faithfulness from 0.30 to 0.47 over plain vector search, and that reranking
+didn't help. Those runs had problems that make the numbers unusable; the
+[legacy README](evals/results/legacy/README.md) lists them. The main ones:
+
+- all strategies shared one memory that grew as they ran, so later strategies
+  searched a bigger corpus;
+- Ollama's default 4,096-token context cut off the writer's prompt, and 84% of
+  the answers cited nothing;
+- the agent's own model judged its answers, and there were no confidence
+  intervals;
+- a reranker that failed to load silently fell back to hybrid's order, so
+  `rerank` may never have reranked.
+
+On a frozen corpus, with those fixed, hybrid search's advantage disappears.
 
 ---
 
@@ -83,7 +216,7 @@ relevance, the lowest hallucination, and was actually the fastest of the three.
   as zero, and the means above cover the questions that succeeded.
 - **Latency** — How long one question takes end to end.
 
-The legacy table above used older metrics (answer relevance, citation accuracy,
+The legacy results used older metrics (answer relevance, citation accuracy,
 hallucination rate = 1 − faithfulness); see the legacy README for why they were
 replaced.
 
@@ -257,9 +390,9 @@ deep-research-agent/
 │   ├── build_corpus.py        # fetch every question's pages once, then pg_dump
 │   ├── corpus.py              # restore and verify a frozen corpus
 │   ├── runs/                  # raw run outputs (gitignored)
-│   └── results/               # judged results; legacy/ holds the pre-S5 files
+│   └── results/               # judged results of benchmark v1; legacy/ holds the old ones
 │
-├── corpus/                    # frozen corpus manifests + saved plans (dumps on Releases)
+├── corpus/                    # frozen corpus manifests + saved plans (dumps on request)
 │
 ├── app/
 │   └── streamlit_app.py       # simple UI to watch the agent + see eval results
@@ -305,9 +438,9 @@ deep-research-agent/
 | Layer            | Choice                                              |
 |------------------|-----------------------------------------------------|
 | Language         | Python 3.11+, `asyncio`                             |
-| LLM (agent+judge)| `qwen2.5:7b` via **Ollama** (local, free)           |
+| LLM (agent)      | `qwen2.5:7b` via **Ollama** (local, free)           |
 | LLM (alternative)| Gemini 2.5 Flash (cloud) — supported via `--provider gemini` |
-| LLM (2nd judge)  | Claude Haiku 5.5 / Sonnet 5.5 via the `anthropic` SDK (optional) |
+| LLM (judge)      | Claude Haiku 5.5 via Claude Code or the `anthropic` SDK; any Ollama model for a free local judge |
 | Embeddings       | `BAAI/bge-small-en-v1.5` (sentence-transformers, local, 384-dim, 512-token window) |
 | Reranker         | `bge-reranker-base` cross-encoder (local)           |
 | Vector store     | **pgvector** on Postgres                            |
@@ -355,22 +488,27 @@ python -m src.orchestrator "What is Reciprocal Rank Fusion?"
 python -m src.orchestrator "What is Reciprocal Rank Fusion?" closed_book
 ```
 
-**6. Run the full benchmark** on the frozen corpus. Download `corpus_v1.dump`
-from the GitHub Release into `corpus/`, then:
+**6. Run the full benchmark** on the frozen corpus. The corpus dump
+(`corpus_v1.dump`) is available on request; its manifest and saved plans are in
+`corpus/` and on the GitHub Release. With the dump in `corpus/`:
 ```bash
-make reproduce        # restore the corpus, run all four strategies, compare
+make reproduce        # restore the corpus, 3 runs of all four strategies, compare
 ```
-or step by step. Each strategy is generated (agent runs, slow) and then judged
-(fast). A run needs a clean git tree, so its manifest's commit hash describes
-the code that ran.
+or step by step. Each strategy is generated (agent runs, slow) and then judged.
+A run needs a clean git tree, so its manifest's commit hash describes the code
+that ran.
 ```bash
 make corpus-restore                    # load and check corpus v1
 make eval STRATEGY=closed_book         # no retrieval: the baseline
 make eval STRATEGY=dense_only
 make eval STRATEGY=hybrid
 make eval STRATEGY=rerank
-python -m evals.compare --write-readme # tables with CIs into this README
+python -m evals.compare                # tables with CIs; repeated runs pooled
 ```
+`python -m evals.compare --write-readme` puts the tables into this README.
+`make eval` and `make reproduce` judge with Claude Haiku through Claude Code,
+like the benchmark; add `JUDGE=ollama/qwen2.5:7b` for a free local judge, whose
+scores can't be compared with the table above.
 `make corpus CORPUS=v2` builds a new corpus from scratch (hours: it plans and
 fetches every question). Without `--corpus`, `python -m evals.run_eval` runs the
 agent live, fetching into the default memory; such runs aren't benchmarks.
@@ -415,118 +553,115 @@ applied automatically at startup. Design decisions are recorded in `docs/adr/`.
 
 ## The setup
 
-I evaluated the system on a hand-labelled set of **50 research questions** about
-RAG, retrieval, and agent topics. Each question has a short ground-truth answer
-and a list of sources that *should* be cited. Four metrics were computed per
-question: faithfulness and answer relevance (scored by an LLM judge),
-citation accuracy (a deterministic domain-match check), and hallucination rate
-(1 − faithfulness).
-
-Everything ran **locally** on a laptop with an RTX 4050 (6 GB VRAM): the agent
-and the judge both used `qwen2.5:7b` through Ollama, embeddings used a local
-sentence-transformers model, and the vector store was pgvector in Postgres.
-**No paid API calls were used in the final benchmark.**
+The benchmark asks the agent 78 hand-labelled questions about RAG, retrieval
+and agents, of four types: definitions, comparisons, multi-hop questions, and
+questions with no good answer. Four strategies answer them, three times each,
+from the same frozen corpus with the same saved plans (see
+[Methodology](#methodology)). The agent runs locally (`qwen2.5:7b` through
+Ollama on a 6 GB laptop GPU); Claude Haiku judges the answers.
 
 ## What I compared
 
-Three retrieval strategies, each scored on the same 50 questions:
-
-1. **`dense_only`** — plain vector (semantic) search. This is the baseline that
-   most simple RAG demos stop at.
-2. **`hybrid`** — vector search **plus** keyword search, with the two ranked
-   lists fused using Reciprocal Rank Fusion (RRF). The idea: vector search
-   catches *meaning/paraphrase*, keyword search catches *exact terms and names*
-   that vector search can miss.
-3. **`rerank`** — start from hybrid, over-fetch 20 candidates, then use a
-   cross-encoder reranker to re-score and keep the best 5. A cross-encoder reads
-   the question and a chunk *together*, so it judges relevance more accurately
-   than the first-pass search — but it's slower.
+1. **`closed_book`**: no retrieval at all. The model answers from what it
+   already knows. This is the floor every retrieval strategy has to beat.
+2. **`dense_only`**: plain vector (semantic) search, the 5 nearest chunks. This
+   is where most simple RAG demos stop.
+3. **`hybrid`**: vector search plus keyword search, the two ranked lists fused
+   with Reciprocal Rank Fusion. Vector search catches meaning and paraphrase;
+   keyword search catches exact terms and names.
+4. **`rerank`**: hybrid's top 20, re-scored by a cross-encoder that reads the
+   question and each chunk together, keeping the best 5. More accurate than the
+   first-pass search in principle, and slower.
 
 ## What moved the number
 
-**Hybrid retrieval was the big win.** Going from `dense_only` to `hybrid`:
-
-- Faithfulness rose **0.30 → 0.47** (a 55% relative jump).
-- Answer relevance rose **0.19 → 0.36** (nearly doubled).
-- Hallucination dropped **0.70 → 0.53**.
-- And it was actually slightly *faster* (113s → 97s).
-
-The reason this makes sense: many of the questions contain exact technical terms
-(BM25, HNSW, RRF, pgvector). Pure vector search sometimes retrieves chunks that
-are *about the general topic* but miss the chunk that names the exact term. The
-keyword arm catches those exact-term matches, and RRF lets the two methods vote
-on the final ranking. Better chunks in → a more grounded answer out.
+**Retrieval itself.** Going from `closed_book` to any retrieval strategy raised
+correctness by 0.22 (0.45 → 0.67), with the biggest gains on comparison and
+multi-hop questions, which need facts the model doesn't hold. It also made the
+answers checkable: 71–72% of their factual sentences are supported by the
+passages they cite, against none for closed-book answers, which cite nothing.
 
 ## What surprisingly didn't
 
-**The cross-encoder reranker did not help here — and it cost a lot of time.**
-Going from `hybrid` to `rerank`:
+**Ranking.** Hybrid search and the cross-encoder are the two upgrades usually
+recommended for RAG, and neither changed correctness or faithfulness here: all
+three ranking strategies are within 0.02 of each other, inside the run-to-run
+noise. My reading:
 
-- Faithfulness slightly *dropped* (0.467 → 0.458).
-- Relevance slightly *dropped* (0.360 → 0.348).
-- Latency went **up 2.4×** (97s → 230s).
+1. **The writer is the bottleneck.** A 7B model writing from 5 passages
+   produces about the same answer whichever 5 good passages it gets; the passages
+   differ more than the answers do.
+2. **The frozen corpus is focused.** It holds only pages fetched for these
+   questions, so all three strategies find relevant chunks; there isn't a large,
+   noisy pool for a better ranker to rescue the answer from.
+3. **Required sources are crowded out at retrieval time.** For questions that
+   list required sources, a required site reaches the writer only about 27% of
+   the time, under every strategy. Long blog posts, cut into many chunks,
+   outnumber the arXiv abstracts the questions want. A better ranker reorders
+   the same candidates; it doesn't change which documents are long.
 
-This was the most interesting result, because reranking is usually described as
-"the single highest-ROI retrieval upgrade." On this workload it wasn't, and I
-think the reasons are:
+The one thing reranking may have bought is **citation recall** (0.07 → 0.14):
+when a required source is in front of the writer, it gets cited more often.
+That difference isn't significant after correcting for 19 tests, and it costs
+23 s per answer with the cross-encoder on the CPU.
 
-1. **The questions are mostly conceptual/definitional.** Hybrid already surfaces
-   the right chunk; there isn't a long, noisy candidate list for the reranker to
-   rescue.
-2. **The corpus is small and fairly clean.** Reranking shines when you over-fetch
-   from a large, messy pool. With a small memory store, the top hybrid results
-   are already good, so re-ordering them barely changes the final 5.
-3. **The reranker model is small** (`bge-reranker-base`), so its precision gain
-   was not enough to beat the ordering RRF already produced.
+**Retrieval made unanswerable questions worse.** Without retrieval the model
+handled them well (0.92); with passages on a nearby topic in front of it, it
+answers anyway more often (0.74–0.78). Only 10 such questions, so the intervals
+are wide, but all three strategies show it.
 
-The honest takeaway: **reranking is not free, and it is not always worth it.** On
-a large, noisy corpus it would likely pay off; on this small conceptual set it
-added latency for no quality gain.
+## Cost and latency
 
-## Cost and quality tradeoff
-
-The whole system was designed to be swappable between a cloud model (Gemini) and
-a local model (Ollama). During development the cloud free tiers ran out (rate
-limits), so the final benchmark used a fully local model. The result is a
-pipeline with **zero API cost**, at the price of **higher latency** (around 1–2
-minutes per question on a 6 GB laptop GPU) and a **weaker judge and writer** than
-a frontier cloud model would provide.
+The agent runs entirely on a local model, so it costs nothing in API fees. The
+price is time: about 13 s per closed-book answer, 49 s with retrieval and 71 s
+with the CPU reranker, on a 6 GB laptop GPU. The judge, Claude Haiku, runs
+through a Claude Code subscription; judging all 936 answers took about
+5 hours.
 
 ## Limitations (being honest)
 
-- The **judge is a local 7B model**, which is noisier and more lenient than a
-  frontier model. The absolute scores should be read as rough; the *relative*
-  comparison across strategies is the trustworthy part, since every strategy was
-  scored by the same judge.
-- The 7B model is also a **weaker writer**, which is part of why relevance scores
-  are modest.
-- **Citation accuracy is roughly flat (~0.65)** across strategies, because the
-  retrieval *method* doesn't change much about *which sources* end up cited.
-- The **memory store was shared across the three runs**, so each strategy
-  retrieved from the same accumulated corpus (a fair comparison of retrieval
-  method, but not a from-scratch corpus per run).
-- Some web sources block scraping; the system degrades gracefully by falling back
-  to Wikipedia, arXiv, and a Jina Reader proxy, but a few pages are still missed.
+- **The judge isn't calibrated yet.** Claude Haiku is a different model from the
+  agent, which avoids a model grading itself, but its scores haven't been
+  checked against human labels. Comparisons between strategies are fair (same
+  judge); absolute numbers are rough.
+- **78 questions** give confidence intervals about ±0.06 wide on correctness,
+  and much wider for one question type (10 unanswerable, 12 multi-hop). Small
+  differences can't be detected.
+- **One writer model.** A stronger writer might use better-ranked passages
+  better; these results say little about ranking with a frontier model.
+- **The corpus was built by the `hybrid` agent.** Its pages were fetched for the
+  sub-questions `hybrid` searched for. That decides which pages exist, not how
+  they rank, but it is a reason to rebuild the corpus with another strategy
+  before reading a small `hybrid` advantage into anything.
+- **Citation recall is matched by site**, not by page: citing any arXiv paper
+  counts for a required arXiv paper.
 
 ## Engineering notes
 
 A few things that were real work beyond the core RAG logic:
 
-- **Provider-agnostic LLM client** with key rotation and exponential backoff on
-  rate-limit (429) errors, so a long run survives a flaky free tier.
-- **Graceful degradation** everywhere: a blocked scrape, an exhausted search
-  quota, or a failed source never crashes a whole question — the system falls
-  back to other sources and keeps going.
-- **Local-inference tuning**: fitting a 7B model on 6 GB of VRAM required tuning
-  the context window and using flash attention; too large a context pushed the
-  model onto the CPU and made it ~10× slower.
-- **Cost/latency tracking** on every run, with a per-query token budget that
-  stops a runaway query cleanly instead of crashing.
+- **A frozen corpus with saved plans**, checked by fingerprint before every run,
+  so a benchmark run never touches the web and two strategies see exactly the
+  same chunks ([ADR 0002](docs/adr/0002-frozen-corpus-and-plans.md)).
+- **Two-stage evaluation**: the agent's answers are saved with the passages
+  behind every citation number, then judged separately, so a new judge costs
+  minutes, not a rerun of the agent ([ADR 0001](docs/adr/0001-two-stage-eval.md)).
+- **Failing loudly instead of silently.** The old code degraded quietly: a
+  reranker that didn't load meant hybrid's order, a lost LLM server meant an
+  "error" answer that the judge scored. Now the reranker loads once at startup
+  or the run fails, and a lost server stops the run, which `--resume`
+  continues.
+- **Graceful degradation where it belongs**: in live use, a blocked scrape or
+  an exhausted search quota falls back to other sources instead of failing the
+  question.
+- **Local-inference tuning**: fitting a 7B model with a 12k context on 6 GB of
+  VRAM, keeping the reranker on the CPU, and turning off a RAM prompt cache
+  that grew until the kernel killed Ollama.
 
 ## Conclusion
 
-The measured conclusion is simple and defensible: **hybrid retrieval was a clear
-win over plain vector search (faithfulness 0.30 → 0.47), while a cross-encoder
-reranker was not worth its cost on this conceptual-question set.** Being able to
-show both a positive result and a well-explained negative one — with the numbers
-to back them — is the real output of this project.
+On this benchmark, **retrieval is worth 0.22 in correctness and makes answers
+checkable, while the choice between vector, hybrid and reranked retrieval makes
+no measurable difference** to answer quality. The previous version of this
+README said the opposite about hybrid search. Under controlled conditions that
+result went away, and finding that out is the point of building the harness.

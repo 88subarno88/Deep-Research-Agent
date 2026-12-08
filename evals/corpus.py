@@ -6,8 +6,8 @@ Frozen corpora: one snapshot of memory that every benchmark run reads.
 
 A corpus version lives in three files under corpus/:
 
-  corpus_<v>.dump           pg_dump of the memory database (on the GitHub
-                            Release, not in git)
+  corpus_<v>.dump           pg_dump of the memory database (not in git and
+                            not published; see ADR 0002)
   corpus_<v>.manifest.json  how it was built, its row counts, a fingerprint
                             of every chunk, and the dump's sha256
   plans_<v>.jsonl           each question's saved plan, so every strategy
@@ -229,7 +229,8 @@ async def restore(
     dump_file = files(version, corpus_dir).dump
     if not dump_file.exists():
         raise CorpusError(
-            f"{dump_file} is missing. Download it from the GitHub Release for corpus {version}."
+            f"{dump_file} is missing. Dumps hold third-party page text and aren't "
+            "published: ask the maintainer for it, or build a new corpus (make corpus)."
         )
     if file_sha256(dump_file) != manifest["dump"]["sha256"]:
         raise CorpusError(f"{dump_file} doesn't match the sha256 in the manifest")

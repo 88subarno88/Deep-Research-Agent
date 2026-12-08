@@ -52,8 +52,12 @@ class Settings(BaseSettings):
     # Instruction BGE models expect in front of retrieval queries (not passages).
     embedding_query_prefix: str = "Represent this sentence for searching relevant passages: "
 
-    # Cross-encoder reranker (local, lazy-loaded; skips if download fails)
+    # Cross-encoder reranker for the `rerank` strategy, loaded once at setup.
     reranker_model: str = "BAAI/bge-reranker-base"
+    # On a 6 GB GPU, Ollama's qwen2.5:7b leaves no room for it: loading it on
+    # cuda ran out of memory. CPU is slower (~7 s per 20 passages vs 0.4 s)
+    # but can't starve the LLM. Use "cuda" when the GPU has room.
+    reranker_device: str = "cpu"
 
     # RAG knobs
     chunk_size_tokens: int = 500

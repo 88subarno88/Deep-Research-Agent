@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
+import httpx
 import pytest
 
 from evals import generate as gen
@@ -59,6 +61,7 @@ class StubOrchestrator:
 
     async def run(self, question):
         self.asked.append(question)
+        await asyncio.sleep(0)  # a real agent awaits its servers, so it can be cancelled
         if question == "BOOM":
             raise RuntimeError("agent exploded")
         return _report(question)
@@ -160,6 +163,55 @@ async def test_resume_skips_finished_questions(tmp_path, dataset):
     await _generate(tmp_path, dataset, stub=stub, resume=run_dir.name)
     assert stub.asked == ["What is BM25?", "BOOM"]
     assert sorted(r["id"] for r in gen.read_outputs(run_dir)) == ["q001", "q002", "q003"]
+
+
+class ServerDiesOrchestrator(StubOrchestrator):
+    """Ollama is killed while the second question is being answered."""
+
+    async def run(self, question):
+        if question == "What is BM25?":
+            self.asked.append(question)
+            raise httpx.ConnectError("All connection attempts failed")
+        return await super().run(question)
+
+
+@pytest.mark.parametrize(
+    "lost",
+    [
+        httpx.ConnectError("All connection attempts failed"),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        ConnectionRefusedError(111, "Connection refused"),
+    ],
+)
+async def test_a_lost_server_stops_the_run_without_a_row(tmp_path, dataset, monkeypatch, lost):
+    monkeypatch.setattr(settings, "eval_concurrency", 1)
+
+    class Stub(StubOrchestrator):
+        async def run(self, question):
+            if question == "What is BM25?":
+                raise lost
+            return await super().run(question)
+
+    with pytest.raises(gen.ServerUnavailable, match=r"q002 .*--resume \S+-hybrid-ollama-abc1234"):
+        await _generate(tmp_path, dataset, stub=Stub())
+    (run_dir,) = (tmp_path / "runs").iterdir()
+    # The lost question has no row, and the one in flight was cancelled.
+    assert [r["id"] for r in gen.read_outputs(run_dir)] == ["q001"]
+
+
+async def test_resume_asks_again_what_a_lost_server_interrupted(tmp_path, dataset, monkeypatch):
+    monkeypatch.setattr(settings, "eval_concurrency", 1)
+    with pytest.raises(gen.ServerUnavailable):
+        await _generate(tmp_path, dataset, stub=ServerDiesOrchestrator())
+    (run_dir,) = (tmp_path / "runs").iterdir()
+
+    stub = StubOrchestrator()
+    await _generate(tmp_path, dataset, stub=stub, resume=run_dir.name)
+    assert stub.asked == ["What is BM25?", "BOOM"]
+    rows = {r["id"]: r for r in gen.read_outputs(run_dir)}
+    assert sorted(rows) == ["q001", "q002", "q003"]
+    assert rows["q002"]["error"] is None  # an agent crash is still recorded:
+    assert rows["q003"]["error"] == "RuntimeError: agent exploded"
 
 
 async def test_resume_refuses_a_run_from_another_commit(tmp_path, dataset):

@@ -49,11 +49,31 @@ def _rrf_fuse(*ranked_lists: list[Retrieved], k: int = 60) -> list[Retrieved]:
     return fused
 
 
+class RerankerUnavailable(RuntimeError):
+    """The cross-encoder couldn't be loaded, so `rerank` can't run."""
+
+
 @lru_cache(maxsize=1)
-def _load_reranker(model_name: str):
+def _load_reranker(model_name: str, device: str):
     from sentence_transformers import CrossEncoder
 
-    return CrossEncoder(model_name)
+    return CrossEncoder(model_name, device=device)
+
+
+def load_reranker():
+    """The configured cross-encoder, loaded once per process.
+
+    There is no fallback: `rerank` silently returning hybrid's order (as it
+    did when loading on a full GPU failed) would make the benchmark compare
+    hybrid with itself.
+    """
+    try:
+        return _load_reranker(settings.reranker_model, settings.reranker_device)
+    except Exception as exc:
+        raise RerankerUnavailable(
+            f"can't load reranker {settings.reranker_model} on {settings.reranker_device}: "
+            f"{exc!r}. If the GPU is full, set RERANKER_DEVICE=cpu."
+        ) from exc
 
 
 class Retriever:
@@ -89,11 +109,7 @@ class Retriever:
     async def _rerank(self, query: str, candidates: list[Retrieved]) -> list[Retrieved]:
         if not candidates:
             return candidates
-        try:
-            model = _load_reranker(settings.reranker_model)
-        except Exception:
-            # Graceful degradation: if the reranker can't load, keep fused order.
-            return candidates
+        model = load_reranker()
         pairs = [(query, c.content) for c in candidates]
         scores = await asyncio.to_thread(model.predict, pairs)
         for c, s in zip(candidates, scores, strict=True):

@@ -36,6 +36,11 @@ harness found problems that bias or invalidate them.
   (2 in `v3_hybrid.json`).
 - **Cost was computed at Gemini prices** for a local model that costs nothing.
 - **No confidence intervals.** With 50 questions, 0.467 vs 0.458 is noise.
+- **`rerank` may never have reranked.** If the cross-encoder failed to load,
+  the code silently kept hybrid's order. On the 6 GB GPU, next to Ollama, it
+  ran out of memory when this was checked for benchmark v1, and a failed load wasn't
+  cached, so every query would have retried it: that could also explain the
+  2.4× latency. The files don't say which happened.
 
 The README's old table also listed `dense_only` at 0.301 faithfulness and 0.192
 relevance, which doesn't match `v2_rag.json` (0.379 and 0.246). It came from a
@@ -47,5 +52,6 @@ run whose file wasn't kept.
   named `v4_rerank.json` was a crashed run (all 50 answers empty) and was deleted,
   along with `v3_test.json`, a 5-question trial run.
 
-New results will replace these once the problems above are fixed and the
-benchmark is re-run on a frozen corpus with a calibrated judge.
+Benchmark v1 replaces these: the problems above fixed, 3 runs of each strategy
+on a frozen corpus, a judge from another model family, and confidence
+intervals. See the [main README](../../../README.md#benchmark).

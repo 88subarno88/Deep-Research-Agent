@@ -8,9 +8,13 @@ RUN ?= uv run --frozen
 	eval eval-smoke reproduce
 
 # Benchmark knobs: make eval STRATEGY=rerank CORPUS=v1 JUDGE=ollama/qwen2.5:7b
+# The default judge is the benchmark's (Claude Haiku through a Claude Code
+# sign-in). JUDGE=ollama/qwen2.5:7b judges locally for free, but its scores
+# can't be compared with the README's table.
 CORPUS ?= v1
 STRATEGY ?= hybrid
-JUDGE ?= ollama/qwen2.5:7b
+JUDGE ?= claude-code/claude-haiku-5-5
+RUNS ?= 3
 STRATEGIES := closed_book dense_only hybrid rerank
 
 ## Lint and unit tests: what CI runs.
@@ -43,7 +47,7 @@ db:
 corpus: db
 	$(RUN) python -m evals.build_corpus --version $(CORPUS)
 
-## Load corpus/corpus_$(CORPUS).dump (from the GitHub Release) into its own
+## Load corpus/corpus_$(CORPUS).dump (available on request) into its own
 ## database and check it against the manifest.
 corpus-restore: db
 	$(RUN) python -m evals.corpus restore --version $(CORPUS) --replace
@@ -55,12 +59,17 @@ corpus-verify:
 eval:
 	$(RUN) python -m evals.run_eval --strategy $(STRATEGY) --corpus $(CORPUS) --judge $(JUDGE)
 
-## The whole benchmark from a fresh clone: restore the corpus, run every
-## strategy on it, and print the comparison.
+## The whole benchmark from a fresh clone: restore the corpus, then $(RUNS)
+## passes over every strategy, in turn, and the comparison (about 7 hours on a
+## 6 GB laptop GPU). Results go to their own folder, so they are compared with
+## each other, not pooled with the committed ones in evals/results/.
+REPRO_RESULTS := evals/runs/reproduce-results
 reproduce: corpus-restore
-	$(foreach s,$(STRATEGIES),$(RUN) python -m evals.run_eval --strategy $(s) \
-		--corpus $(CORPUS) --judge $(JUDGE) &&) true
-	$(RUN) python -m evals.compare
+	for pass in $$(seq $(RUNS)); do for s in $(STRATEGIES); do \
+		$(RUN) python -m evals.run_eval --strategy $$s --corpus $(CORPUS) --judge $(JUDGE) \
+			--results-dir $(REPRO_RESULTS) || exit 1; \
+	done; done
+	$(RUN) python -m evals.compare --results-dir $(REPRO_RESULTS)
 
 ## A 5-question check of the whole eval: generate, judge, compare. Runs on the
 ## frozen corpus $(CORPUS); `make eval-smoke CORPUS=` runs live instead,

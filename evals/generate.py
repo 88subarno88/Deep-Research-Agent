@@ -16,7 +16,9 @@ the agent again, so changing or calibrating the judge costs minutes, not hours.
 
 A run needs a clean git tree, so the manifest's commit hash really describes
 the code; --allow-dirty overrides that and is recorded. --resume continues an
-interrupted run, skipping questions it already has.
+interrupted run, skipping questions it already has. An agent that crashes on a
+question gets a row with the error, which the judge counts; losing the LLM or
+database server stops the run instead, to be continued with --resume.
 
 --corpus v1 runs on a frozen corpus (see evals/corpus.py): the agent reads
 only that corpus's database, never the web, and uses the plans saved when the
@@ -41,6 +43,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
+
 from evals import corpus as corpora
 from evals.corpus import CORPUS_DIR, CorpusError
 from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
@@ -57,6 +61,16 @@ RUNS_DIR = Path(__file__).parent / "runs"
 
 class DirtyTreeError(RuntimeError):
     pass
+
+
+class ServerUnavailable(RuntimeError):
+    """The agent lost a server it needs (the LLM, the database); the run stops."""
+
+
+# Losing a server says nothing about the agent, so it mustn't become an answer
+# the judge scores as a failure. The run stops instead, without a row for the
+# question, and --resume asks it again once the server is back.
+SERVER_DOWN = (httpx.ConnectError, httpx.RemoteProtocolError, ConnectionError)
 
 
 # ---- reproducibility manifest ----
@@ -293,6 +307,12 @@ async def generate(
             result, error = None, None
             try:
                 result = await orch.run(row["question"])
+            except SERVER_DOWN as exc:
+                raise ServerUnavailable(
+                    f"lost a server on {row['id']} ({type(exc).__name__}: {exc}). "
+                    f"Run {run_dir.name} stopped; once the server is back, "
+                    f"continue it with --resume {run_dir.name}"
+                ) from exc
             except Exception as exc:  # noqa: BLE001 - recorded, and counted by the judge
                 log.exception("agent failed on %s", row["id"])
                 error = f"{type(exc).__name__}: {exc}"
@@ -302,7 +322,12 @@ async def generate(
                     f.write(line + "\n")
 
     try:
-        await asyncio.gather(*(one(i, row) for i, row in enumerate(todo)))
+        try:
+            async with asyncio.TaskGroup() as group:  # one lost server cancels the rest
+                for i, row in enumerate(todo):
+                    group.create_task(one(i, row))
+        except* ServerUnavailable as group_error:
+            raise group_error.exceptions[0] from None
     finally:
         manifest["corpus"]["chunks_at_end"] = (
             None if orch.closed_book else await orch.store.count_chunks()
@@ -364,7 +389,7 @@ def main(argv: list[str] | None = None) -> None:
                 corpus=args.corpus,
             )
         )
-    except (DirtyTreeError, CorpusError) as exc:
+    except (DirtyTreeError, CorpusError, ServerUnavailable) as exc:
         sys.exit(f"error: {exc}")
     print(run_dir.name)
 

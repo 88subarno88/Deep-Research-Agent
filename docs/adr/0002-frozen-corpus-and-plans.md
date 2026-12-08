@@ -42,7 +42,7 @@ Fetch once, then benchmark many times on a snapshot.
 4. **Compare** refuses to put runs from different corpora in one table.
 
 The manifest and plans are small text files and are committed. The dump holds
-the fetched pages and goes on the GitHub Release, not in git.
+the fetched pages and isn't in git (see Consequences for where it goes).
 
 ## Alternatives
 
@@ -72,4 +72,6 @@ the fetched pages and goes on the GitHub Release, not in git.
   new default, say) are judged against what the pages said then.
 - The dump contains text from third-party web pages. Publishing it means
   redistributing that text, so check the sources' terms before attaching it to
-  a public Release; the manifest and plans can be published either way.
+  a public Release; the manifest and plans can be published either way. For
+  `v1` the dump isn't published; it's available on request. Without it, the
+  benchmark can be rerun only on a new corpus, whose numbers will differ.
