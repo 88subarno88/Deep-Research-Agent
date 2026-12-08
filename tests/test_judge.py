@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -295,3 +296,36 @@ async def test_citation_precision_reuses_the_faithfulness_verdicts():
     assert metrics["citation_precision"] == pytest.approx(2 / 3)
     assert metrics["citation_recall"] == 1.0
     assert metrics["invalid_marker_rate"] == 0.0
+
+
+# ---- running many judgments ----
+
+
+async def test_run_bounded_keeps_order_and_limits_concurrency():
+    running, peak = 0, 0
+
+    async def work(x):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01 * (5 - x))
+        running -= 1
+        return x * 10
+
+    assert await judge_module.run_bounded([1, 2, 3, 4], work, 2) == [10, 20, 30, 40]
+    assert peak == 2
+
+
+async def test_run_bounded_stops_starting_and_lets_running_work_finish():
+    started, finished = [], []
+
+    async def work(x):
+        started.append(x)
+        if x == 1:
+            raise RuntimeError("limit reached")
+        await asyncio.sleep(0.05)
+        finished.append(x)  # not cancelled by the other item's error
+
+    with pytest.raises(RuntimeError, match="limit reached"):
+        await judge_module.run_bounded([0, 1, 2, 3, 4], work, 2)
+    assert started == [0, 1] and finished == [0]

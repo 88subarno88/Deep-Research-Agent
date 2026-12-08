@@ -39,7 +39,7 @@ from statistics import mean
 
 from evals.compare import _average_ranks, _percentile
 from evals.generate import RUNS_DIR, git_state, read_outputs
-from evals.judge import Judge, judge_question
+from evals.judge import Judge, judge_question, run_bounded
 from evals.labelling import (
     BENCHMARK_JUDGE,
     LABELS_DIR,
@@ -52,6 +52,7 @@ from evals.labelling import (
 )
 from src.config import settings
 from src.logging_setup import configure_logging
+from src.models.providers import ClaudeCodeLimitReached
 from src.observability import CostTracker
 
 JUDGES_DIR = LABELS_DIR / "judges"
@@ -87,44 +88,41 @@ def verdict_record(entry: dict, judged: dict, cost: dict | None) -> dict:
     }
 
 
-def judge_path(judge: Judge, judges_dir: Path = JUDGES_DIR) -> Path:
-    return judges_dir / f"{judge.slug}.jsonl"
+def judge_path(judge: Judge, judges_dir: Path | None = None) -> Path:
+    return (judges_dir or JUDGES_DIR) / f"{judge.slug}.jsonl"
 
 
 async def judge_sample(
     judge: Judge,
     sample: list[dict],
     *,
-    runs_dir: Path = RUNS_DIR,
-    judges_dir: Path = JUDGES_DIR,
+    runs_dir: Path | None = None,
+    judges_dir: Path | None = None,
 ) -> Path:
     """Judge every sampled answer not judged yet, appending as each finishes."""
+    runs_dir = runs_dir or RUNS_DIR
     out = judge_path(judge, judges_dir)
     done = {key(r) for r in read_jsonl(out)}
     todo = [e for e in sample if key(e) not in done]
     out.parent.mkdir(parents=True, exist_ok=True)
     rows: dict[str, dict[str, dict]] = {}
     commit = git_state()["commit"]
-    sem = asyncio.Semaphore(settings.eval_concurrency)
-    lock = asyncio.Lock()
 
     async def one(entry: dict) -> None:
         if entry["run_id"] not in rows:
             rows[entry["run_id"]] = {r["id"]: r for r in read_outputs(runs_dir / entry["run_id"])}
         row = rows[entry["run_id"]][entry["id"]]
-        async with sem:
-            # Each answer gets its own tracker, so its cost is recorded with it.
-            own = Judge(judge.provider, judge.model, judge.llm, CostTracker(max_tokens=None))
-            judged = await judge_question(own, row)
-            judge.failures += own.failures
+        # Each answer gets its own tracker, so its cost is recorded with it.
+        own = Judge(judge.provider, judge.model, judge.llm, CostTracker(max_tokens=None))
+        judged = await judge_question(own, row)
+        judge.failures += own.failures
         record = verdict_record(entry, judged, own.cost.summary())
         record |= {"judge": judge.spec, "commit": commit}
-        async with lock:
-            with out.open("a") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        with out.open("a") as f:  # one write per answer; no await in between
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     try:
-        await asyncio.gather(*(one(e) for e in todo))
+        await run_bounded(todo, one, settings.eval_concurrency)
     finally:
         await judge.llm.aclose()
     return out
@@ -374,7 +372,14 @@ def main(argv: list[str] | None = None) -> None:
             judge = Judge.from_spec(args.judge)
         except ValueError as exc:
             sys.exit(f"error: {exc}")
-        out = asyncio.run(judge_sample(judge, sample))
+        try:
+            out = asyncio.run(judge_sample(judge, sample))
+        except ClaudeCodeLimitReached as exc:
+            done = len(read_jsonl(judge_path(judge)))
+            sys.exit(
+                f"stopped: {exc}\n{done} of {len(sample)} answers are saved; run the same "
+                "command again after the limit resets to judge the rest."
+            )
         print(f"{len(read_jsonl(out))} of {len(sample)} answers judged -> {out}")
         print(f"failures this time: {judge.failures}")
     else:

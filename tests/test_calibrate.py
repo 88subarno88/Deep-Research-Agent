@@ -178,3 +178,63 @@ def test_report_against_a_model_reference(tmp_path, monkeypatch, capsys):
 
     with pytest.raises(SystemExit, match="no verdicts from mistral/large"):
         calibrate.main(["report", "--reference", "mistral/large"])
+
+
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, sys, time
+prompt = sys.stdin.read()
+time.sleep(3 if "SLOW" in prompt else 0.2)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                  "api_error_status": 429, "result": "You've hit your 5-hour limit"}))
+"""
+
+DRIVER = """
+import sys
+from pathlib import Path
+from evals import calibrate
+from tests.eval_fixtures import output, write_run
+tmp = Path(sys.argv[1])
+rows = [output(f"q{i}", ("SLOW " if i == 0 else "") + "One fact [1].",
+               sources=[("https://a.example", ["p"])]) for i in range(8)]
+write_run(tmp / "runs", "run-1", rows)
+sample = tmp / "sample.jsonl"
+sample.write_text("".join('{"run_id": "run-1", "id": "%s"}\\n' % r["id"] for r in rows))
+calibrate.SAMPLE_PATH = sample
+calibrate.JUDGES_DIR = tmp / "judges"
+calibrate.RUNS_DIR = tmp / "runs"
+calibrate.main(["judge", "--judge", "claude-code/fake"])
+"""
+
+
+def test_a_usage_limit_stops_the_run_instead_of_hanging(tmp_path):
+    # Regression: the 429 cancelled a task that was starting a claude
+    # subprocess, and on Python 3.12 asyncio then waited forever.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    repo = Path(calibrate.__file__).resolve().parent.parent
+    env = os.environ | {
+        # Only the fake and the system: never the real claude, whatever happens.
+        "PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]),
+        "PYTHONPATH": str(repo),
+        "DRA_ENV_FILE": "",
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", DRIVER, str(tmp_path)],
+        env=env,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 1, done.stderr[-2000:]
+    assert "stopped: claude hit a usage limit (429)" in done.stderr
+    assert "run the same command again" in done.stderr
+    assert "0 of 8 answers are saved" in done.stderr

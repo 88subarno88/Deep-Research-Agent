@@ -19,6 +19,7 @@ from pydantic import BaseModel, ValidationError
 from src.config import settings
 from src.models.providers import (
     ClaudeCodeError,
+    ClaudeCodeLimitReached,
     LLMResponse,
     Provider,
     Request,
@@ -38,6 +39,7 @@ __all__ = [
     "ANTHROPIC_DEFAULT_MAX_TOKENS",
     "CHARS_PER_TOKEN",
     "ClaudeCodeError",
+    "ClaudeCodeLimitReached",
     "LLMClient",
     "LLMResponse",
     "StructuredOutputError",

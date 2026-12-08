@@ -51,7 +51,7 @@ from evals.generate import RUNS_DIR, git_state, read_outputs
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.models.llm import LLMClient, StructuredOutputError, estimate_tokens
-from src.models.providers import PROVIDERS, parse_spec
+from src.models.providers import PROVIDERS, ClaudeCodeLimitReached, parse_spec
 from src.models.roles import judge_spec
 from src.observability import CostTracker
 
@@ -314,6 +314,33 @@ def _is_number(v) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool)
 
 
+async def run_bounded(items: list, fn, limit: int) -> list:
+    """fn(item) for every item, at most `limit` at a time; results in item order.
+
+    On the first error no new item starts, the ones already running finish,
+    and then the error is raised. Nothing is cancelled: on Python 3.12,
+    cancelling a task while it starts a subprocess (a claude-code judge call)
+    can leave asyncio waiting forever.
+    """
+    results: list = [None] * len(items)
+    errors: list[Exception] = []
+    sem = asyncio.Semaphore(limit)
+
+    async def one(i: int, item) -> None:
+        async with sem:
+            if errors:
+                return
+            try:
+                results[i] = await fn(item)
+            except Exception as exc:  # noqa: BLE001 - raised below, after the rest finish
+                errors.append(exc)
+
+    await asyncio.gather(*(one(i, item) for i, item in enumerate(items)))
+    if errors:
+        raise errors[0]
+    return results
+
+
 async def judge_run(
     run_id: str,
     judge: Judge,
@@ -327,15 +354,12 @@ async def judge_run(
     if not rows:
         raise ValueError(f"run {run_id} has no outputs")
 
-    sem = asyncio.Semaphore(settings.eval_concurrency)
-
     async def one(row: dict) -> dict:
-        async with sem:
-            log.info("judging %s", row["id"])
-            return await judge_question(judge, row)
+        log.info("judging %s", row["id"])
+        return await judge_question(judge, row)
 
     try:
-        questions = await asyncio.gather(*(one(r) for r in rows))
+        questions = await run_bounded(rows, one, settings.eval_concurrency)
     finally:
         await judge.llm.aclose()
     result = {
@@ -377,9 +401,12 @@ def main(argv: list[str] | None = None) -> None:
         judge = Judge.from_spec(args.judge)
     except ValueError as exc:
         sys.exit(f"error: {exc}")
-    out = asyncio.run(
-        judge_run(args.run, judge, runs_dir=args.runs_dir, results_dir=args.results_dir)
-    )
+    try:
+        out = asyncio.run(
+            judge_run(args.run, judge, runs_dir=args.runs_dir, results_dir=args.results_dir)
+        )
+    except ClaudeCodeLimitReached as exc:
+        sys.exit(f"stopped: {exc}\nNothing was saved; judge the run again after the limit resets.")
     print(out)
 
 

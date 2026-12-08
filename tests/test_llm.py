@@ -372,3 +372,36 @@ async def test_non_json_claude_code_output_raises(claude_cli):
     claude_cli.reply, claude_cli.returncode = b"Not logged in", 1
     with pytest.raises(llm_module.ClaudeCodeError, match="Not logged in"):
         await LLMClient(provider="claude-code").generate("x")
+
+
+async def test_a_usage_limit_is_its_own_error(claude_cli):
+    claude_cli.reply = _cli_result(
+        "You've hit your 5-hour limit · resets 6:10pm", is_error=True, api_error_status=429
+    )
+    with pytest.raises(llm_module.ClaudeCodeLimitReached, match="5-hour limit"):
+        await LLMClient(provider="claude-code").generate("x")
+
+
+async def test_a_cancelled_claude_code_call_kills_claude(claude_cli, monkeypatch):
+    class Hanging(FakeProcess):
+        killed = False
+
+        async def communicate(self, data):
+            await asyncio.sleep(60)
+
+        def kill(self):
+            self.killed = True
+
+    procs = []
+
+    async def fake_exec(*args, **kwargs):
+        procs.append(Hanging(b"", None))
+        return procs[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    task = asyncio.create_task(LLMClient(provider="claude-code").generate("x"))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert procs[0].killed
