@@ -141,3 +141,33 @@ async def test_a_reranker_that_cant_load_is_an_error_not_hybrid(
     )
     with pytest.raises(retrieval.RerankerUnavailable):
         await orch.setup()  # before the first question
+
+
+async def test_the_reranker_loads_at_setup_without_blocking_the_loop(
+    fake_store, fake_embedder, monkeypatch
+):
+    import asyncio
+    import time
+
+    from src.orchestrator import Orchestrator
+    from tests.fakes import FakeLLM
+
+    def slow_load(model_name, device):
+        time.sleep(0.3)  # a model load holds the thread, not the loop
+        return FakeCrossEncoder()
+
+    monkeypatch.setattr(retrieval, "_load_reranker", slow_load)
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.02)
+            ticks += 1
+
+    orch = Orchestrator(fake_store, retrieval_strategy="rerank", embedder=fake_embedder,
+                        llm=FakeLLM("x"))  # fmt: skip
+    task = asyncio.create_task(ticker())
+    await orch.setup()
+    task.cancel()
+    assert ticks >= 5  # the loop kept running while the model loaded

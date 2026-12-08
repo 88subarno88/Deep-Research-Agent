@@ -112,7 +112,7 @@ class Retriever:
     async def _rerank(self, query: str, candidates: list[Retrieved]) -> list[Retrieved]:
         if not candidates:
             return candidates
-        model = load_reranker()
+        model = await asyncio.to_thread(load_reranker)  # cached after the first load
         pairs = [(query, c.content) for c in candidates]
         with span("rerank", candidates=len(pairs)):
             scores = await asyncio.to_thread(model.predict, pairs)

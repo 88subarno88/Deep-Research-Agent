@@ -127,7 +127,9 @@ class Orchestrator:
         await self.store.init_schema()
         await self.store.check_embedding_model(self.embedder.model_name)
         if self.strategy == "rerank":
-            load_reranker()  # fail before the first question, not inside a worker
+            # Load it now, so a broken reranker fails before the first question,
+            # and in a thread: loading takes seconds and would stall the event loop.
+            await asyncio.to_thread(load_reranker)
 
     async def run(self, query: str) -> RunResult:
         """One question, as its own trace: the result carries the trace id and
