@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     retrieval_k: int = 5
     overfetch_k: int = 20
     rrf_k: int = 60
+    # Live mode skips the web when retrieval_k chunks in memory reach this
+    # dense similarity. Checked for bge-small against the S11 relevance labels
+    # (`python -m evals.retrieval_eval threshold`): 0.78 best separates chunks
+    # graded "answers it" from the rest (Youden's J), so it stays. The
+    # separation is weak (AUC 0.64).
     memory_hit_threshold: float = 0.78
 
     max_subquestions: int = 6

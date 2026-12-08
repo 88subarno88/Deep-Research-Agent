@@ -38,7 +38,7 @@ from pydantic import BaseModel
 
 from evals import corpus as corpora
 from evals.calibrate import cohen_kappa
-from evals.compare import bootstrap_ci, holm, paired_bootstrap_p
+from evals.compare import _average_ranks, _percentile, bootstrap_ci, holm, paired_bootstrap_p
 from evals.dataset import QUESTION_TYPES, load_dataset
 from evals.generate import git_state
 from evals.judge import Judge, run_bounded
@@ -452,6 +452,160 @@ def _report_command(spec: str, check_spec: str | None) -> None:
     print(report(rankings, qrels, types, judge.spec, check))
 
 
+# ---- the memory-hit threshold ----
+#
+# In live mode a worker skips the web when at least retrieval_k (5) chunks in
+# memory score at least memory_hit_threshold by dense similarity. The
+# threshold says "a chunk this close answers the sub-question", so it is
+# chosen from the dense scores of the pooled chunks graded 2 and of the rest:
+# the score that best separates the two (Youden's J, the largest gap between
+# the share of graded-2 chunks above it and the share of the rest above it).
+
+DENSE_PATH = RETRIEVAL_DIR / f"dense_scores_{CORPUS}.jsonl"
+THRESHOLDS = [round(0.50 + 0.01 * i, 2) for i in range(46)]  # 0.50 to 0.95
+
+
+async def dense_scores(store: MemoryStore, qvec: list[float], ids: list[int]) -> dict[int, float]:
+    pg = await store.connect()
+    async with pg.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, 1 - (embedding <=> $1) AS score FROM chunks WHERE id = ANY($2::int[])",
+            qvec,
+            ids,
+        )
+    return {r["id"]: float(r["score"]) for r in rows}
+
+
+async def score_pools(
+    embedder: EmbeddingClient, store: MemoryStore, rows: list[dict], out: Path = DENSE_PATH
+) -> None:
+    """The dense score of every pooled chunk, also those only BM25 or the reranker found."""
+    done = {r["key"] for r in read_jsonl(out)}
+    for row in rows:
+        if row["key"] in done:
+            continue
+        qvec = await embedder.embed_query_async(row["subquestion"])
+        found = await dense_scores(store, qvec, pooled_ids(row))
+        record = {"key": row["key"], "scores": {str(i): round(s, 6) for i, s in found.items()}}
+        with out.open("a") as f:
+            f.write(json.dumps(record) + "\n")
+
+
+def auc(positives: list[float], negatives: list[float]) -> float | None:
+    """The chance a random positive outscores a random negative (ties count half)."""
+    if not positives or not negatives:
+        return None
+    ranks = _average_ranks(positives + negatives)
+    rank_sum = sum(ranks[: len(positives)])
+    n_pos, n_neg = len(positives), len(negatives)
+    return (rank_sum - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
+
+
+def threshold_rows(
+    rankings: list[dict],
+    qrels: dict[str, dict[int, int]],
+    dense: dict[str, dict[int, float]],
+    thresholds: list[float] = THRESHOLDS,
+) -> list[dict]:
+    """For each threshold: how often chunks above it are graded 2, how often the
+    memory rule would fire, and how good the dense top K is when it does."""
+    chunks = [
+        (dense[k][i], g) for k in sorted(set(qrels) & set(dense)) for i, g in qrels[k].items()
+        if i in dense[k]
+    ]  # fmt: skip
+    labelled = [r for r in rankings if r["key"] in qrels]
+    out = []
+    for t in thresholds:
+        strong = [g for s, g in chunks if s >= t]
+        n_pos = sum(g >= MIN_GRADE for _, g in chunks)
+        above_pos = sum(g >= MIN_GRADE for g in strong)
+        tpr = above_pos / n_pos if n_pos else 0.0
+        fpr = (len(strong) - above_pos) / (len(chunks) - n_pos) if len(chunks) > n_pos else 0.0
+        fired = [
+            r for r in labelled
+            if len(r["rankings"]["dense_only"]) >= K and r["rankings"]["dense_only"][K - 1][1] >= t
+        ]  # fmt: skip
+        top_k_good = [
+            mean(qrels[r["key"]].get(i, 0) >= MIN_GRADE for i, _ in r["rankings"]["dense_only"][:K])
+            for r in fired
+        ]
+        out.append(
+            {
+                "threshold": t,
+                "strong": len(strong),
+                "precision": mean(g >= MIN_GRADE for g in strong) if strong else None,
+                "tpr": tpr,
+                "fpr": fpr,
+                "fires": len(fired) / len(labelled) if labelled else 0.0,
+                "top_k_precision": mean(top_k_good) if top_k_good else None,
+            }
+        )
+    return out
+
+
+def choose_threshold(rows: list[dict]) -> float | None:
+    """The threshold with the largest Youden's J (TPR - FPR); the lowest on a tie."""
+    if not rows:
+        return None
+    best = max(r["tpr"] - r["fpr"] for r in rows)
+    return next(r["threshold"] for r in rows if r["tpr"] - r["fpr"] == best)
+
+
+def threshold_report(rankings: list[dict], qrels: dict, dense: dict, current: float) -> str:
+    chunks = [(dense[k][i], g) for k in set(qrels) & set(dense) for i, g in qrels[k].items()
+              if i in dense[k]]  # fmt: skip
+    pos = [s for s, g in chunks if g >= MIN_GRADE]
+    neg = [s for s, g in chunks if g < MIN_GRADE]
+    rows = threshold_rows(rankings, qrels, dense)
+    chosen = choose_threshold(rows)
+
+    def q(values: list[float], p: float) -> str:
+        return f"{_percentile(sorted(values), p):.3f}" if values else "-"
+
+    lines = [
+        f"## Memory-hit threshold ({settings.embedding_model})",
+        "",
+        f"Dense scores of {len(chunks)} pooled chunks: graded 2 ({len(pos)}) "
+        f"median {q(pos, 0.5)} [IQR {q(pos, 0.25)}-{q(pos, 0.75)}], "
+        f"the rest ({len(neg)}) median {q(neg, 0.5)} [IQR {q(neg, 0.25)}-{q(neg, 0.75)}]. "
+        f"AUC {_num(auc(pos, neg))}.",
+        "",
+        "| Threshold | Chunks above | Of them graded 2 | Graded 2 above (TPR) | Rest above (FPR) "
+        "| Rule fires | Dense top 5 graded 2 when it fires |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        if round(r["threshold"] * 100) % 5 and r["threshold"] not in (current, chosen):
+            continue
+        mark = " (current)" if r["threshold"] == current else ""
+        mark += " (chosen)" if r["threshold"] == chosen else ""
+        lines.append(
+            f"| {r['threshold']:.2f}{mark} | {r['strong']} | {_num(r['precision'])} | "
+            f"{r['tpr']:.0%} | {r['fpr']:.0%} | {r['fires']:.0%} | {_num(r['top_k_precision'])} |"
+        )
+    lines += [
+        "",
+        f"Chosen (largest TPR - FPR): **{chosen}**. Rule fires = share of sub-questions "
+        f"whose {K}th best dense score clears the threshold, so the worker would skip the web.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+async def _threshold_command(spec: str) -> None:
+    rankings = read_jsonl(RANKINGS_PATH)
+    judge = Judge.from_spec(spec)
+    qrels = load_qrels(labels_path(judge))
+    if not qrels:
+        sys.exit(f"error: no labels at {labels_path(judge)}; run `label` first")
+    store = MemoryStore(corpora.database_url(CORPUS))
+    try:
+        await score_pools(EmbeddingClient(), store, rankings)
+    finally:
+        await store.close()
+    dense = {r["key"]: {int(i): s for i, s in r["scores"].items()} for r in read_jsonl(DENSE_PATH)}
+    print(threshold_report(rankings, qrels, dense, settings.memory_hit_threshold))
+
+
 # ---- commands ----
 
 
@@ -524,6 +678,8 @@ def main(argv: list[str] | None = None) -> None:
     rep = sub.add_parser("report", help="recall@5, MRR and nDCG@5 per strategy")
     rep.add_argument("--judge", default=LABEL_JUDGE, help="whose labels to score with")
     rep.add_argument("--check", metavar="PROVIDER/MODEL", help="the second labeller, to compare")
+    thr = sub.add_parser("threshold", help="choose memory_hit_threshold from the labels")
+    thr.add_argument("--judge", default=LABEL_JUDGE, help="whose labels to use")
     args = ap.parse_args(argv)
     configure_logging()
     if args.command == "pool":
@@ -532,6 +688,8 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(_label_command(args.judge, args.check))
     elif args.command == "report":
         _report_command(args.judge, args.check)
+    elif args.command == "threshold":
+        asyncio.run(_threshold_command(args.judge))
 
 
 if __name__ == "__main__":

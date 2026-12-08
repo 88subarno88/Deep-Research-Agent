@@ -215,3 +215,34 @@ def test_label_agreement_between_two_models():
     rankings = [_ranked("k1/x", [1, 2, 3]) | {"key": "k1"}]
     text = rv.agreement_section(a, b, rankings, ("haiku", "sonnet"))
     assert "not with people" in text and "| haiku |" in text and "| sonnet |" in text
+
+
+# ---- the memory-hit threshold ----
+
+
+def test_auc_counts_pairs_ordered_correctly():
+    assert rv.auc([0.9, 0.8], [0.1, 0.2]) == 1.0
+    assert rv.auc([0.1], [0.9]) == 0.0
+    assert rv.auc([0.5], [0.5]) == 0.5  # a tie counts half
+    assert rv.auc([0.9, 0.3], [0.5]) == 0.5
+    assert rv.auc([], [0.5]) is None
+
+
+def test_the_threshold_is_where_chunks_above_it_answer_often_enough():
+    # Chunk scores: graded-2 chunks score 0.8+, the rest 0.6-0.75.
+    grades = {i: 2 for i in range(1, 6)} | {i: 0 for i in range(6, 10)}
+    dense = {i: 0.80 + 0.01 * i for i in range(1, 6)} | {6: 0.60, 7: 0.70, 8: 0.75, 9: 0.65}
+    order = sorted(dense, key=dense.get, reverse=True)
+    rankings = [
+        {"key": "q1/sq1", "qid": "q1", "rankings": {"dense_only": [[i, dense[i]] for i in order]}}
+    ]
+    rows = rv.threshold_rows(rankings, {"q1/sq1": grades}, {"q1/sq1": dense}, [0.6, 0.7, 0.76, 0.8])
+    by_t = {r["threshold"]: r for r in rows}
+    assert by_t[0.6]["strong"] == 9 and by_t[0.6]["precision"] == pytest.approx(5 / 9)
+    assert by_t[0.76]["precision"] == 1.0
+    # The 5th best dense score is 0.81, so the rule fires up to 0.81 with a perfect top 5.
+    assert by_t[0.8]["fires"] == 1.0 and by_t[0.8]["top_k_precision"] == 1.0
+    assert (by_t[0.76]["tpr"], by_t[0.76]["fpr"]) == (1.0, 0.0)
+    assert rv.choose_threshold(rows) == 0.76  # all graded-2 chunks above, none of the rest
+    text = rv.threshold_report(rankings, {"q1/sq1": grades}, {"q1/sq1": dense}, current=0.8)
+    assert "AUC 1.00" in text and "(current)" in text
