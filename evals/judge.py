@@ -47,6 +47,7 @@ from evals.generate import RUNS_DIR, git_state, read_outputs
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.models.llm import JSONParseError, LLMClient, estimate_tokens
+from src.models.providers import PROVIDERS, parse_spec
 from src.observability import CostTracker
 
 log = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ RESULTS_DIR = Path(__file__).parent / "results"
 # ---- the judge ----
 
 
-JUDGE_PROVIDERS = ("ollama", "gemini", "anthropic", "claude-code")
+JUDGE_PROVIDERS = tuple(PROVIDERS)
 
 
 @dataclass
@@ -74,12 +75,7 @@ class Judge:
     def from_spec(cls, spec: str) -> Judge:
         """'ollama/qwen2.5:7b', 'gemini/gemini-2.5-flash', 'anthropic/claude-haiku-5-5'
         (API key) or 'claude-code/claude-haiku-5-5' (your Claude Code sign-in)."""
-        provider, sep, model = spec.partition("/")
-        if not sep or provider not in JUDGE_PROVIDERS or not model:
-            raise ValueError(
-                f"judge must look like '<provider>/<model>' with provider one of "
-                f"{', '.join(JUDGE_PROVIDERS)}: {spec!r}"
-            )
+        provider, model = parse_spec(spec, what="judge")
         return cls(provider, model, LLMClient(provider=provider, model=model))
 
     @property
@@ -348,7 +344,10 @@ async def judge_run(
             log.info("judging %s", row["id"])
             return await judge_question(judge, row)
 
-    questions = await asyncio.gather(*(one(r) for r in rows))
+    try:
+        questions = await asyncio.gather(*(one(r) for r in rows))
+    finally:
+        await judge.llm.aclose()
     result = {
         "run_id": run_id,
         "run": manifest,

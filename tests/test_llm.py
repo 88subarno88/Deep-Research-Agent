@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -159,7 +160,7 @@ def ollama_requests(monkeypatch):
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        llm_module.httpx,
+        httpx,
         "AsyncClient",
         lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
     )
@@ -237,7 +238,7 @@ class FakeClaude:
 
 def _claude(fake, model="claude-haiku-5-5") -> LLMClient:
     client = LLMClient(provider="anthropic", model=model)
-    client._anthropic = fake
+    client.backend._sdk = fake
     return client
 
 
@@ -310,7 +311,7 @@ def claude_cli(monkeypatch):
         CLI.calls.append({"args": list(args), "proc": proc, **kwargs})
         return proc
 
-    monkeypatch.setattr(llm_module.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setenv("CLAUDECODE", "1")
     return CLI
 

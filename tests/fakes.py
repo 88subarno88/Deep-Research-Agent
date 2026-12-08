@@ -39,9 +39,8 @@ class FakeLLM(LLMClient):
     ):
         if not replies:
             raise ValueError("FakeLLM needs at least one scripted reply")
+        super().__init__(provider, model)
         self.replies = list(replies)
-        self.provider = provider
-        self.model = model
         self.calls: list[dict] = []
 
     async def generate(

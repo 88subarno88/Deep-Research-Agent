@@ -98,6 +98,10 @@ class Orchestrator:
     def closed_book(self) -> bool:
         return self.strategy == "closed_book"
 
+    async def aclose(self) -> None:
+        """Close the model client's connections. The store may be shared; close it yourself."""
+        await self.llm.aclose()
+
     async def setup(self):
         if self.closed_book:
             return  # never touches the database
@@ -225,6 +229,7 @@ async def _demo():
     print("\n=== COST ===")
     print(result.cost)
     await orch.store.close()
+    await orch.aclose()
 
 
 if __name__ == "__main__":

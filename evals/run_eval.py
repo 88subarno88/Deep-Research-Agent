@@ -19,6 +19,7 @@ from evals.generate import RUNS_DIR, DirtyTreeError, generate
 from evals.judge import RESULTS_DIR, Judge, judge_run
 from src.config import settings
 from src.logging_setup import configure_logging
+from src.models.providers import PROVIDERS
 from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES
 
 
@@ -48,7 +49,7 @@ async def run_eval(
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--strategy", default=DEFAULT_STRATEGY, choices=STRATEGIES)
-    ap.add_argument("--provider", default=settings.primary_provider, choices=["ollama", "gemini"])
+    ap.add_argument("--provider", default=settings.primary_provider, choices=list(PROVIDERS))
     ap.add_argument("--judge", default=f"ollama/{settings.ollama_model}", help="provider/model")
     ap.add_argument("--limit", type=int, help="only the first N questions")
     ap.add_argument("--allow-dirty", action="store_true", help="run with uncommitted changes")

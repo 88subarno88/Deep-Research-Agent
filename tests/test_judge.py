@@ -37,7 +37,7 @@ def test_a_claude_judge_records_that_it_has_no_temperature():
     assert cc.slug == "claude-code-claude-haiku-5-5"
 
 
-@pytest.mark.parametrize("spec", ["qwen2.5:7b", "openai/gpt", "ollama/", "/m"])
+@pytest.mark.parametrize("spec", ["qwen2.5:7b", "mistral/large", "ollama/", "/m"])
 def test_bad_judge_specs_are_rejected(spec):
     with pytest.raises(ValueError, match="judge must look like"):
         Judge.from_spec(spec)

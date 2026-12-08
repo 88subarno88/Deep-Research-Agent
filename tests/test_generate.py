@@ -59,6 +59,9 @@ class StubOrchestrator:
     async def setup(self):
         pass
 
+    async def aclose(self):
+        pass
+
     async def run(self, question):
         self.asked.append(question)
         await asyncio.sleep(0)  # a real agent awaits its servers, so it can be cancelled

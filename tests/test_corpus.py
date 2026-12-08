@@ -242,6 +242,9 @@ class RecordingOrchestrator:
     async def setup(self):
         pass
 
+    async def aclose(self):
+        pass
+
     async def run(self, question):
         from tests.test_generate import _report
 

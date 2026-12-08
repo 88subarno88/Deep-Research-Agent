@@ -354,7 +354,11 @@ deep-research-agent/
 │   ├── observability.py       # cost tracking, timing, per-query budget
 │   │
 │   ├── models/
-│   │   ├── llm.py             # talks to Gemini or Ollama (one interface)
+│   │   ├── llm.py             # LLMClient: one model ("ollama/qwen2.5:7b"), any provider
+│   │   ├── providers/         # one adapter per API: ollama, gemini, anthropic,
+│   │   │                      #   claude_code, openai_compat (shared client + retries)
+│   │   ├── tokens.py          # prompt-size estimate
+│   │   ├── pricing.py         # USD per call, from list prices
 │   │   └── embeddings.py      # local sentence-transformers embedder
 │   │
 │   ├── agents/
