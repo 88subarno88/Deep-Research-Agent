@@ -73,10 +73,21 @@ length bounds (Anthropic rejects them; bounds are checked in code).
   changes.
 - Retries are the same for every HTTP provider and tested once.
 - A reply of the wrong shape can no longer happen on a provider that honours
-  the schema. Before this change, on the inputs of corpus v1 with qwen2.5:7b,
-  1 of 78 plans (a key written as `"id:"`) and 1 of 254 grades
-  (`rewritten_query: null`) didn't match their schema; see the S9 pull request
-  for the numbers after.
+  the schema. Measured with qwen2.5:7b on Ollama, on the same inputs both
+  times (the 78 benchmark questions for the planner; the 254 sub-questions of
+  `corpus/plans_v1.jsonl` with their hybrid top-5 passages for the grader):
+
+  | | Plans (78) | Grades (254) |
+  |---|---|---|
+  | Before: not JSON | 0 | 0 |
+  | Before: JSON of the wrong shape | 1 | 1 |
+  | After: not JSON | 0 | 0 |
+  | After: JSON of the wrong shape | 0 | 0 |
+
+  Before, the bad plan had a key written as `"id:"`, so that question was
+  researched as one step; the bad grade had `rewritten_query: null`, which the
+  worker happened to tolerate. Plain JSON mode already gave valid JSON every
+  time; the schema is what fixed the shape.
 - A fenced or prose-wrapped reply now counts as a failure instead of being
   repaired: it means the provider ignored the schema, which should be seen.
 - Changing a reply model changes what the model is allowed to write, so the
