@@ -5,7 +5,7 @@
 RUN ?= uv run --frozen
 
 .PHONY: check lint test test-integration format db corpus corpus-restore corpus-verify \
-	eval eval-smoke reproduce
+	eval eval-smoke reproduce label
 
 # Benchmark knobs: make eval STRATEGY=rerank CORPUS=v1 JUDGE=ollama/qwen2.5:7b
 # The default judge is the benchmark's (Claude Haiku through a Claude Code
@@ -83,3 +83,8 @@ eval-smoke:
 	$(RUN) python -m evals.run_eval --strategy hybrid --limit 5 --allow-dirty \
 		$(SMOKE_CORPUS) --judge $(JUDGE) --runs-dir $(SMOKE_DIR) --results-dir $(SMOKE_DIR)/results
 	$(RUN) python -m evals.compare --results-dir $(SMOKE_DIR)/results
+
+# Hand-label the judge-calibration sample (needs the benchmark v1 runs in
+# evals/runs/). Labels go to evals/labels/human_v1.jsonl.
+label:
+	$(RUN) streamlit run evals/label_app.py
