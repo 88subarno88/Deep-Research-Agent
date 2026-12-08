@@ -19,7 +19,9 @@ table so you can see what each upgrade actually bought.
 
 Benchmark v1: four retrieval strategies, the same 78 questions, 3 runs each, on
 a frozen corpus of 22,590 chunks. The agent is `qwen2.5:7b` on a laptop GPU;
-Claude Haiku judges the answers.
+Claude Haiku judges the answers. On 50 of them it agrees closely with Claude
+Opus ([how far to trust the judge](#how-far-to-trust-the-judge)); no human
+labels yet.
 
 - **Retrieving at all is what matters.** Retrieval raises correctness from
   **0.45** (closed book) to **0.67** (+0.22, 95% CI [+0.13, +0.31]), and
@@ -131,6 +133,49 @@ Run to run: each run's own mean, run by run.
   closed book; `rerank` takes 71 s because the cross-encoder runs on the CPU (on
   the GPU it doesn't fit next to the model).
 
+### How far to trust the judge
+
+Fifty of the benchmark's answers (one per question, every strategy and
+question type) were judged again by three models, and each judge was compared
+with **Claude Opus 5.5 as the reference**. The reference is a model, not
+people: these numbers measure agreement between models. No answers have been
+labelled by hand.
+
+| Judge | Sentence κ | Correctness ρ | Rating exact / ±1 | Faithfulness judge / Opus | Cost (50 answers) |
+|---|---|---|---|---|---|
+| Claude Haiku 5.5 (the benchmark's verdicts) | 0.91 [0.86, 0.94] | 0.81 [0.68, 0.88] | 0.52 / 1.00 | 0.51 / 0.52 | $0.29 |
+| Claude Sonnet 5.5 | 0.95 [0.92, 0.97] | 0.90 [0.80, 0.97] | 0.84 / 0.98 | 0.52 / 0.52 | $5.54 |
+| `qwen2.5:7b`, the agent judging itself | 0.64 [0.56, 0.71] | 0.42 [0.14, 0.65] | 0.38 / 0.78 | 0.55 / 0.54 | $0 |
+
+Sentence κ is Cohen's κ on not a claim / supported / unsupported, over 472
+sentences. Correctness ρ is Spearman's ρ on the 1–5 ratings. Brackets are 95%
+bootstrap intervals over answers. Costs are API list prices (Opus, the
+reference: $11.99).
+
+- **Haiku stays the judge, and the benchmark wasn't re-judged.** Sonnet agrees
+  with Opus a little more, mostly on correctness ratings, at 19 times the cost.
+  Haiku's ratings run slightly lower than Opus's (by 0.24 on the 1–5 scale) but
+  are never more than one point away. On faithfulness, Haiku and Opus give the
+  sample the same mean (0.51 against 0.52), so the published faithfulness
+  numbers stand.
+- **The agent can't judge itself.** Asked whether the passages support a cited
+  claim, `qwen2.5:7b` said yes every time (220 of 220); Opus disagreed on 10 of
+  them. A self-judging 7B would never catch a bad citation, which is what the
+  faithfulness check is for. It also rates correctness far less consistently
+  (ρ 0.42).
+- **Most unsupported claims cite nothing.** Of the claims Opus calls
+  unsupported, 166 cite no source and only about 15 cite a passage that
+  doesn't back them. On that second kind, Haiku agrees with Opus on 12 of 15
+  (κ 0.82, interval 0.65–0.93); there are too few to measure more finely.
+- **What this can't show.** Haiku, Sonnet and Opus are one model family and may
+  share blind spots, which would raise their agreement with each other. Only
+  human labels can rule that out. The blind labelling tool for them is in the
+  repo (`make label`, then `python -m evals.calibrate report`).
+
+Reproduce with `python -m evals.calibrate report --reference
+claude-code/claude-opus-5-5` (the verdicts are in
+[evals/labels/judges/](evals/labels/judges/); re-judging needs the runs).
+
 ---
 
 ## Methodology
@@ -159,9 +204,10 @@ Run to run: each run's own mean, run by run.
   from the agent. Correctness: a 1–5 rating against the reference answer, mapped
   to 0–1. Faithfulness: each factual sentence, split by code, checked against
   only the passages it cites. Citation recall: which required sites the answer
-  cites. The judge isn't calibrated against human labels yet (that's next), so
-  read absolute scores with care; every strategy has the same judge, so the
-  comparisons are fair.
+  cites. Checked against Claude Opus on 50 answers (sentence κ 0.91,
+  correctness ρ 0.81; [details](#how-far-to-trust-the-judge)), but not yet
+  against human labels; every strategy has the same judge, so the comparisons
+  are fair.
 - **Statistics:** each question's score is its mean over the three runs. The
   95% CIs come from 1,000 bootstrap resamples of the questions; paired
   differences are tested with a paired bootstrap and a Wilcoxon signed-rank
@@ -187,8 +233,9 @@ didn't help. Those runs had problems that make the numbers unusable; the
   searched a bigger corpus;
 - Ollama's default 4,096-token context cut off the writer's prompt, and 84% of
   the answers cited nothing;
-- the agent's own model judged its answers, and there were no confidence
-  intervals;
+- the agent's own model judged its answers (measured since: it called every
+  cited claim supported, see [the judge check](#how-far-to-trust-the-judge)),
+  and there were no confidence intervals;
 - a reranker that failed to load silently fell back to hybrid's order, so
   `rerank` may never have reranked.
 
@@ -640,10 +687,12 @@ through a Claude Code subscription; judging all 936 answers took about
 
 ## Limitations (being honest)
 
-- **The judge isn't calibrated yet.** Claude Haiku is a different model from the
-  agent, which avoids a model grading itself, but its scores haven't been
-  checked against human labels. Comparisons between strategies are fair (same
-  judge); absolute numbers are rough.
+- **The judge is checked against a model, not people.** On 50 answers Claude
+  Haiku agrees closely with Claude Opus (sentence κ 0.91, correctness ρ 0.81),
+  and the agent judging itself doesn't (κ 0.64, ρ 0.42; it never flagged a bad
+  citation). All three Claude models are one family and may share blind spots;
+  human labels would settle it. Comparisons between strategies are fair (same
+  judge).
 - **78 questions** give confidence intervals about ±0.06 wide on correctness,
   and much wider for one question type (10 unanswerable, 12 multi-hop). Small
   differences can't be detected.

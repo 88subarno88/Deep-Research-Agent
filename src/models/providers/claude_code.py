@@ -19,6 +19,10 @@ class ClaudeCodeError(RuntimeError):
     """A headless `claude -p` call that failed."""
 
 
+class ClaudeCodeLimitReached(ClaudeCodeError):
+    """The account's usage limit (429). Retrying won't help until it resets."""
+
+
 # Set inside a Claude Code session; a nested `claude -p` refuses to start with them.
 _CLAUDE_CODE_SESSION_VARS = frozenset({"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"})
 
@@ -72,9 +76,10 @@ class ClaudeCodeProvider(Provider):
             out, err = await asyncio.wait_for(
                 proc.communicate(request.prompt.encode()), request.timeout
             )
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
+        except BaseException:
+            # Timed out, or the caller gave up: don't leave claude running.
+            if proc.returncode is None:
+                proc.kill()
             raise
         try:
             data = json.loads(out)
@@ -82,6 +87,10 @@ class ClaudeCodeProvider(Provider):
             raise ClaudeCodeError(
                 f"claude exited {proc.returncode}: {(err or out).decode()[:300]}"
             ) from None
+        if data.get("api_error_status") == 429:
+            raise ClaudeCodeLimitReached(
+                f"claude hit a usage limit (429): {str(data.get('result'))[:300]}"
+            )
         if data.get("is_error") or proc.returncode:
             raise ClaudeCodeError(
                 f"claude failed ({data.get('subtype')}, {data.get('api_error_status')}): "

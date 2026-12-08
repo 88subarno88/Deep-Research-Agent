@@ -15,7 +15,11 @@ from __future__ import annotations
 from src.config import settings
 from src.models.providers.anthropic import AnthropicProvider
 from src.models.providers.base import LLMResponse, Provider, Request
-from src.models.providers.claude_code import ClaudeCodeError, ClaudeCodeProvider
+from src.models.providers.claude_code import (
+    ClaudeCodeError,
+    ClaudeCodeLimitReached,
+    ClaudeCodeProvider,
+)
 from src.models.providers.gemini import GeminiProvider
 from src.models.providers.ollama import OllamaProvider
 from src.models.providers.openai_compat import OpenAICompatProvider
@@ -66,6 +70,7 @@ def make_provider(provider: str, model: str) -> Provider:
 __all__ = [
     "PROVIDERS",
     "ClaudeCodeError",
+    "ClaudeCodeLimitReached",
     "LLMResponse",
     "Provider",
     "Request",
