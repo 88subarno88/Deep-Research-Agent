@@ -82,6 +82,8 @@ class Settings(BaseSettings):
     max_page_chars: int = 200_000
     # Don't re-read a URL stored within this many days.
     refetch_after_days: float = 7.0
+    # Pages one worker scrapes at once (Tavily returns most pages' text itself).
+    scrape_concurrency: int = 5
     retrieval_k: int = 5
     overfetch_k: int = 20
     rrf_k: int = 60

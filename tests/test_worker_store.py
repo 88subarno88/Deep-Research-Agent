@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -144,13 +145,13 @@ class FakeTools:
             raise self.arxiv_error
         return self.arxiv
 
-    async def scrape_url(self, url):
-        self.scraped.append(url)
-        return ScrapedPage(url=url, title="Scraped", text=f"Scraped text of {url}.")
+    async def scrape_many(self, urls):
+        self.scraped.extend(urls)
+        return [ScrapedPage(url=u, title="Scraped", text=f"Scraped text of {u}.") for u in urls]
 
 
 def _install(monkeypatch, fake: FakeTools) -> FakeTools:
-    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many"):
         monkeypatch.setattr(worker_module, name, getattr(fake, name))
     monkeypatch.setattr(settings, "tavily_api_key", "test-key")
     return fake
@@ -273,7 +274,7 @@ class ExplodingTools:
     """Every web tool fails the test if called."""
 
     def __init__(self, monkeypatch):
-        for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+        for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many"):
             monkeypatch.setattr(worker_module, name, self._forbidden(name))
 
     @staticmethod
@@ -347,3 +348,36 @@ async def test_an_insufficient_grade_retries_with_the_rewritten_query(
     result = await _mode_worker(fake_store, fake_embedder, "build", grader).run("bm25")
     assert result.queries == ["bm25", second_query] and result.retries == 1
     assert len(grader.calls) == 2 and grader.calls[0]["schema"] is not None
+
+
+async def test_the_three_sources_are_searched_at_once(worker, fake_store, monkeypatch):
+    running, most = 0, 0
+
+    def slow(result):
+        async def search(*args, **kwargs):
+            nonlocal running, most
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.05)
+            running -= 1
+            return result
+
+        return search
+
+    monkeypatch.setattr(settings, "tavily_api_key", "test-key")
+    monkeypatch.setattr(worker_module, "tavily_search", slow([]))
+    monkeypatch.setattr(worker_module, "wikipedia_search", slow(None))
+    monkeypatch.setattr(worker_module, "arxiv_search", slow([]))
+    await worker._fetch_and_store("query")
+    assert most == 3
+
+
+async def test_source_notes_keep_their_order_when_all_fail(worker, monkeypatch):
+    fake = _install(monkeypatch, FakeTools([]))
+    fake.tavily_error = fake.wikipedia_error = fake.arxiv_error = RuntimeError("down")
+    notes = await worker._fetch_and_store("query")
+    assert notes == [
+        "Tavily failed: Wikipedia and arXiv only",
+        "Wikipedia search failed",
+        "arXiv search failed",
+    ]

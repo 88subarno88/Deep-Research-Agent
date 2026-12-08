@@ -25,6 +25,7 @@ Modes:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,7 +39,7 @@ from src.memory.store import MemoryStore, Retrieved, content_hash
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
 from src.observability import BudgetExceeded, CostTracker, span
-from src.tools.scrape import scrape_url
+from src.tools.scrape import scrape_many
 from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedia_search
 
 log = logging.getLogger(__name__)
@@ -158,42 +159,32 @@ class Worker:
         """
         if self.mode == "frozen":
             raise FetchForbidden(f"frozen mode must not fetch (query {query!r})")
-        notes: list[str] = []
-        results = await self._web_search(query, notes)
+        # The three sources are searched at once; each one's notes are kept
+        # apart so they come out in the same order every time.
+        web_notes: list[str] = []
+        try:
+            async with asyncio.TaskGroup() as group:
+                web = group.create_task(self._web_search(query, web_notes))
+                wiki = group.create_task(self._wikipedia(query))
+                arxiv = group.create_task(self._arxiv(query))
+        except* SourceUnavailable as group_error:
+            raise group_error.exceptions[0] from None
+        (wiki_doc, wiki_note), (papers, arxiv_note) = wiki.result(), arxiv.result()
+        notes = web_notes + [n for n in (wiki_note, arxiv_note) if n]
 
         docs: list[tuple[str, str, str]] = []  # (url, title, text)
         to_scrape: list[tuple[str, str]] = []  # (url, title) needing a scrape
 
-        for r in results:
+        for r in web.result():
             if not r.url:
                 continue
             if r.raw_content and r.raw_content.strip():
                 docs.append((r.url, r.title, r.raw_content))  # Tavily already has it
             else:
                 to_scrape.append((r.url, r.title))  # fall back to scraping
-
-        # Wikipedia: reliable, never blocked. Also the fallback when Tavily fails.
-        try:
-            self.cost.record_tool("wikipedia")
-            with span("search", source="wikipedia"):
-                wiki = await wikipedia_search(query)
-            if wiki and wiki.raw_content:
-                docs.append((wiki.url, wiki.title, wiki.raw_content))
-        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
-            log.warning("Wikipedia search failed: %r", exc)
-            notes.append("Wikipedia search failed")
-
-        # arXiv: primary sources for ML/retrieval topics.
-        try:
-            self.cost.record_tool("arxiv")
-            with span("search", source="arxiv"):
-                papers = await arxiv_search(query, max_results=2)
-            for paper in papers:
-                if paper.raw_content:
-                    docs.append((paper.url, paper.title, paper.raw_content))
-        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
-            log.warning("arXiv search failed: %r", exc)
-            notes.append("arXiv search failed")
+        if wiki_doc:
+            docs.append(wiki_doc)
+        docs.extend(papers)
 
         with span("store", op="fresh_urls"):
             fresh = await self.store.fresh_urls(
@@ -205,17 +196,41 @@ class Worker:
         docs = [d for d in docs if d[0] not in fresh]
         to_scrape = [t for t in to_scrape if t[0] not in fresh]
 
-        # Scrape only the ones Tavily didn't return content for.
+        # Scrape only the ones Tavily didn't return content for, concurrently.
         if to_scrape:
             self.cost.record_tool("scrape")
-            for url, title in to_scrape:
-                with span("scrape", url=url):
-                    page = await scrape_url(url)
+            pages = await scrape_many([url for url, _ in to_scrape])
+            for (_, title), page in zip(to_scrape, pages, strict=True):
                 if page and page.text.strip():
                     docs.append((page.url, page.title or title, page.text))
 
         await self._store_documents(docs)
         return notes
+
+    async def _wikipedia(self, query: str) -> tuple[tuple[str, str, str] | None, str | None]:
+        """Wikipedia's top page as (url, title, text), and a note if the search failed.
+        Reliable and never blocked; also the fallback when Tavily fails."""
+        self.cost.record_tool("wikipedia")
+        try:
+            with span("search", source="wikipedia"):
+                wiki = await wikipedia_search(query)
+        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
+            log.warning("Wikipedia search failed: %r", exc)
+            return None, "Wikipedia search failed"
+        if wiki and wiki.raw_content:
+            return (wiki.url, wiki.title, wiki.raw_content), None
+        return None, None
+
+    async def _arxiv(self, query: str) -> tuple[list[tuple[str, str, str]], str | None]:
+        """arXiv papers (primary sources for ML topics), and a note if the search failed."""
+        self.cost.record_tool("arxiv")
+        try:
+            with span("search", source="arxiv"):
+                papers = await arxiv_search(query, max_results=2)
+        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
+            log.warning("arXiv search failed: %r", exc)
+            return [], "arXiv search failed"
+        return [(p.url, p.title, p.raw_content) for p in papers if p.raw_content], None
 
     async def _web_search(self, query: str, notes: list[str]) -> list[SearchResult]:
         """Tavily results, or none if Tavily is unavailable.
