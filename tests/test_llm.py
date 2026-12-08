@@ -1,4 +1,4 @@
-"""JSON parsing, token and cost accounting for every LLM call."""
+"""Structured replies, and token and cost accounting for every LLM call."""
 
 from __future__ import annotations
 
@@ -8,65 +8,55 @@ from pathlib import Path
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
 from src.agents.worker import Worker
 from src.config import settings
 from src.memory.retrieval import Retriever
 from src.memory.store import Retrieved
 from src.models import llm as llm_module
-from src.models.llm import JSONParseError, LLMClient, LLMResponse, estimate_tokens, parse_json
+from src.models.llm import LLMClient, LLMResponse, StructuredOutputError, estimate_tokens
 from src.models.pricing import call_cost_usd
+from src.models.schema import strict_schema
 from src.observability import BudgetExceeded, CostTracker
-from tests.fakes import FakeLLM
+from tests.fakes import GRADE_SUFFICIENT, FakeLLM
 
-# ---- parse_json ----
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        '{"a": 1}',
-        '  {"a": 1}\n',
-        '```json\n{"a": 1}\n```',
-        '```\n{"a": 1}\n```',
-        '```JSON {"a": 1}```',
-        'Sure! Here is the JSON:\n{"a": 1}\nHope that helps.',
-    ],
-)
-def test_parse_json_accepts_common_wrappings(text):
-    assert parse_json(text) == {"a": 1}
+# ---- generate_structured ----
 
 
-def test_parse_json_keeps_json_inside_strings():
-    # Regression: the planner's .lstrip("json") stripped any of the characters
-    # j, s, o, n from the start, not the word "json".
-    assert parse_json('```json\n{"son": "json"}\n```') == {"son": "json"}
+class Verdict(BaseModel):
+    ok: bool
+    why: str = ""
 
 
-@pytest.mark.parametrize("text", ["", "not json", "{broken", "[1, 2]", '"just a string"'])
-def test_parse_json_rejects_non_objects(text):
-    with pytest.raises(JSONParseError):
-        parse_json(text)
-
-
-# ---- generate_json records cost ----
-
-
-async def test_generate_json_records_tokens():
+async def test_structured_replies_are_validated_and_cost_tokens():
     cost = CostTracker()
-    data = await FakeLLM({"ok": True}).generate_json("one two three", cost=cost)
-    assert data == {"ok": True}
+    llm = FakeLLM({"ok": True, "why": "fine"})
+    verdict = await llm.generate_structured("one two three", Verdict, cost=cost)
+    assert verdict == Verdict(ok=True, why="fine")
+    assert llm.calls[0]["schema"] == strict_schema(Verdict)  # sent to the provider
     assert cost.llm_calls == 1
     assert cost.input_tokens > 0 and cost.output_tokens > 0
 
 
-async def test_unparseable_replies_still_cost_tokens_and_are_counted():
+@pytest.mark.parametrize(
+    ("reply", "invalid_json"),
+    [("I cannot do that.", True), ("", True), ({"ok": "maybe"}, False), ({"why": "x"}, False)],
+)
+async def test_unusable_replies_still_cost_tokens_and_are_counted(reply, invalid_json):
     cost = CostTracker()
-    with pytest.raises(JSONParseError) as info:
-        await FakeLLM("I cannot do that.").generate_json("prompt", cost=cost)
-    assert info.value.response.text == "I cannot do that."
-    assert cost.llm_calls == 1 and cost.total_tokens > 0
-    assert cost.json_failures == 1
+    with pytest.raises(StructuredOutputError) as info:
+        await FakeLLM(reply).generate_structured("prompt", Verdict, cost=cost)
+    assert info.value.invalid_json is invalid_json
+    assert info.value.response.text == info.value.text
+    assert cost.llm_calls == 1 and cost.json_failures == 1
+
+
+async def test_fenced_json_is_no_longer_dug_out():
+    # Constrained decoding makes a fenced reply impossible; if one arrives the
+    # provider ignored the schema, and that should show up as a failure.
+    with pytest.raises(StructuredOutputError):
+        await FakeLLM('```json\n{"ok": true}\n```').generate_structured("p", Verdict)
 
 
 # ---- pricing ----
@@ -124,21 +114,22 @@ CHUNKS = [Retrieved(1, "RRF fuses rankings.", "https://a.example", "A", 1.0)]
 async def test_grader_tokens_are_counted(fake_store, fake_embedder):
     # Regression: the grader added 1 to llm_calls but never recorded tokens.
     cost = CostTracker()
-    worker = _worker(FakeLLM({"sufficient": True}), fake_store, fake_embedder, cost)
-    assert (await worker._grade("q", CHUNKS))["sufficient"] is True
+    worker = _worker(FakeLLM(GRADE_SUFFICIENT), fake_store, fake_embedder, cost)
+    assert (await worker._grade("q", CHUNKS)).sufficient is True
     assert cost.llm_calls == 1 and cost.total_tokens > 0
 
 
 async def test_grader_fails_open_on_a_bad_reply(fake_store, fake_embedder):
     cost = CostTracker()
     worker = _worker(FakeLLM("garbage"), fake_store, fake_embedder, cost)
-    assert (await worker._grade("q", CHUNKS)) == {"sufficient": True}
+    verdict = await worker._grade("q", CHUNKS)
+    assert verdict.sufficient is True and verdict.reasoning == "grader failed"
     assert cost.json_failures == 1
 
 
 async def test_grader_does_not_swallow_the_budget(fake_store, fake_embedder):
     cost = CostTracker(max_tokens=1)
-    worker = _worker(FakeLLM({"sufficient": True}), fake_store, fake_embedder, cost)
+    worker = _worker(FakeLLM(GRADE_SUFFICIENT), fake_store, fake_embedder, cost)
     with pytest.raises(BudgetExceeded):
         await worker._grade("q", CHUNKS)
 
@@ -155,7 +146,7 @@ def ollama_requests(monkeypatch):
         sent.append(json.loads(request.content))
         return httpx.Response(
             200,
-            json={"message": {"content": "{}"}, "prompt_eval_count": 3, "eval_count": 1},
+            json={"message": {"content": '{"ok": true}'}, "prompt_eval_count": 3, "eval_count": 1},
         )
 
     real_client = httpx.AsyncClient
@@ -173,7 +164,7 @@ async def test_every_ollama_call_sets_num_ctx(ollama_requests, monkeypatch):
     monkeypatch.setattr(settings, "ollama_num_ctx", 12288)
     client = LLMClient(provider="ollama")
     await client.generate("hello")
-    await client.generate_json("give json")
+    await client.generate_structured("give json", Verdict)
     await client.generate("long report", max_tokens=2048)
 
     assert [b["options"]["num_ctx"] for b in ollama_requests] == [12288] * 3
@@ -246,18 +237,21 @@ async def test_claude_request_sends_effort_and_no_temperature(monkeypatch):
     monkeypatch.setattr(settings, "anthropic_effort", "low")
     fake = FakeClaude()
     cost = CostTracker(max_tokens=None)
-    data = await _claude(fake).generate_json(
-        "Judge this.", system="You judge.", temperature=0.0, cost=cost
+    verdict = await _claude(fake).generate_structured(
+        "Judge this.", Verdict, system="You judge.", temperature=0.0, cost=cost
     )
 
-    assert data == {"ok": True}
+    assert verdict.ok is True
     (req,) = fake.requests
     assert req["model"] == "claude-haiku-5-5"
     assert req["system"] == "You judge."
-    assert req["output_config"] == {"effort": "low"}
+    assert req["output_config"] == {
+        "effort": "low",
+        "format": {"type": "json_schema", "schema": strict_schema(Verdict)},
+    }
     assert "temperature" not in req  # the API rejects it
     assert req["max_tokens"] == llm_module.ANTHROPIC_DEFAULT_MAX_TOKENS
-    assert req["messages"][0]["content"].endswith("Respond with valid JSON only.")
+    assert req["messages"] == [{"role": "user", "content": "Judge this."}]
     # Thinking blocks are skipped; tokens (thinking included) are priced.
     assert (cost.input_tokens, cost.output_tokens) == (1000, 40)
     assert cost.cost_usd == pytest.approx((1000 * 0.10 + 40 * 0.50) / 1e6)
@@ -267,8 +261,9 @@ async def test_claude_request_sends_effort_and_no_temperature(monkeypatch):
 async def test_a_claude_refusal_is_an_unusable_reply(caplog):
     fake = FakeClaude(text="", stop_reason="refusal")
     cost = CostTracker(max_tokens=None)
-    with pytest.raises(JSONParseError):
-        await _claude(fake).generate_json("Judge this.", cost=cost)
+    with pytest.raises(StructuredOutputError) as info:
+        await _claude(fake).generate_structured("Judge this.", Verdict, cost=cost)
+    assert info.value.invalid_json
     assert cost.json_failures == 1 and cost.llm_calls == 1
     assert "declined the request (cyber)" in caplog.text
 
@@ -338,14 +333,14 @@ def _cli_result(text, **extra):
 
 async def test_claude_code_call_is_isolated_and_priced(claude_cli, monkeypatch):
     monkeypatch.setattr(settings, "anthropic_effort", "medium")
-    claude_cli.reply = _cli_result('{"claim": true}')
+    claude_cli.reply = _cli_result('{"ok": true}', structured_output={"ok": True})
     cost = CostTracker(max_tokens=None)
     client = LLMClient(provider="claude-code", model="claude-haiku-5-5")
-    data = await client.generate_json(
-        "A sentence.", system="You grade.", temperature=0.0, cost=cost
+    verdict = await client.generate_structured(
+        "A sentence.", Verdict, system="You grade.", temperature=0.0, cost=cost
     )
 
-    assert data == {"claim": True}
+    assert verdict.ok is True
     (call,) = claude_cli.calls
     args = call["args"]
     assert args[:2] == ["claude", "-p"]
@@ -356,6 +351,7 @@ async def test_claude_code_call_is_isolated_and_priced(claude_cli, monkeypatch):
     assert flag("--effort") == "medium" and flag("--output-format") == "json"
     assert "--strict-mcp-config" in args and "--no-session-persistence" in args
     assert "--temperature" not in args
+    assert json.loads(flag("--json-schema")) == strict_schema(Verdict)
     # The prompt goes in on stdin, from an empty directory, outside the parent session.
     assert call["proc"].stdin_data.decode().startswith("A sentence.")
     assert "CLAUDECODE" not in call["env"]

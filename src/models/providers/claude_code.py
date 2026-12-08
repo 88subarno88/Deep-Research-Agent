@@ -44,9 +44,6 @@ class ClaudeCodeProvider(Provider):
     context_window = ANTHROPIC_CONTEXT_TOKENS
 
     async def complete(self, request: Request) -> LLMResponse:
-        prompt = request.prompt
-        if request.json_mode:
-            prompt += "\n\nRespond with valid JSON only."
         args = [
             "claude", "-p",
             "--model", self.model,
@@ -59,6 +56,8 @@ class ClaudeCodeProvider(Provider):
         ]  # fmt: skip
         if request.system:
             args += ["--system-prompt", request.system]
+        if request.schema:
+            args += ["--json-schema", json.dumps(request.schema)]
         # Lets the judge run from inside a Claude Code session too.
         env = {k: v for k, v in os.environ.items() if k not in _CLAUDE_CODE_SESSION_VARS}
         proc = await asyncio.create_subprocess_exec(
@@ -70,7 +69,9 @@ class ClaudeCodeProvider(Provider):
             env=env,
         )
         try:
-            out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), request.timeout)
+            out, err = await asyncio.wait_for(
+                proc.communicate(request.prompt.encode()), request.timeout
+            )
         except TimeoutError:
             proc.kill()
             await proc.wait()
@@ -101,8 +102,11 @@ class ClaudeCodeProvider(Provider):
         # The model that actually ran, so its tokens are priced at API list
         # rates. (On a subscription they aren't billed per token.)
         ran = max(usage, key=lambda m: usage[m].get("outputTokens", 0)) if usage else self.model
+        # With --json-schema the validated object comes back as structured_output.
+        structured = data.get("structured_output")
+        text = json.dumps(structured) if structured is not None else data.get("result") or ""
         return LLMResponse(
-            text=data.get("result") or "",
+            text=text,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             model=usage.get(ran, {}).get("canonicalModel", ran),

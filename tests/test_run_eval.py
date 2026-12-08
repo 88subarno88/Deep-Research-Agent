@@ -28,7 +28,7 @@ async def test_generates_then_judges_the_same_run(tmp_path, monkeypatch):
     monkeypatch.setattr(run_eval, "generate", fake_generate)
     monkeypatch.setattr(judge_module, "git_state", lambda: {"commit": "c", "dirty": False})
     judge = run_eval.Judge(
-        "ollama", "fake", FakeLLM({"rating": 5, "claim": False, "supported_by": []})
+        "ollama", "fake", FakeLLM({"rating": 5, "reason": "r", "claim": False, "supported_by": []})
     )
 
     run_id, result = await run_eval.run_eval(

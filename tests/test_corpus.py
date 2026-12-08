@@ -15,7 +15,7 @@ from src.agents import worker as worker_module
 from src.config import settings
 from src.orchestrator import Orchestrator
 from src.tools.search import SearchResult
-from tests.fakes import FakeEmbedder, FakeLLM, FakeStore
+from tests.fakes import GRADE_SUFFICIENT, FakeEmbedder, FakeLLM, FakeStore
 
 CLEAN = {"commit": "abc1234def5678", "dirty": False}
 QUESTIONS = ["What is RRF?", "What is BM25?", "How do RRF and BM25 combine?"]
@@ -67,7 +67,7 @@ def _llm(fail_planning_on: str | None = None) -> FakeLLM:
             if question == fail_planning_on:
                 return ConnectionError("Ollama is down")
             return {"subquestions": [{"id": "s1", "question": f"Explain: {question}"}]}
-        return {"sufficient": True}
+        return GRADE_SUFFICIENT
 
     return FakeLLM(reply)
 

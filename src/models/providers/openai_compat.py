@@ -38,9 +38,11 @@ class OpenAICompatProvider(HTTPProvider):
         }
         if request.max_tokens:
             body["max_tokens"] = request.max_tokens
-        if request.json_mode:
-            body["response_format"] = {"type": "json_object"}
-            messages[-1]["content"] += "\n\nRespond with valid JSON only."
+        if request.schema:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "reply", "schema": request.schema, "strict": True},
+            }
 
         data = await self.post_json(
             f"{settings.openai_base_url.rstrip('/')}/chat/completions",

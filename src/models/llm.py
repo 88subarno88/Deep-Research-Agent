@@ -4,12 +4,17 @@ The LLM client the agents and the judge use, whatever the provider.
 LLMClient names a model ("ollama/qwen2.5:7b") and sends each call to that
 provider's adapter (src/models/providers/), which owns the API details, the
 HTTP client and retries. Every call returns an LLMResponse with token counts.
+
+A call that needs data asks for a Pydantic model (generate_structured): its
+schema goes to the provider's structured output, so the model can only write
+JSON of that shape, and the reply is validated into the model.
 """
 
 from __future__ import annotations
 
-import json
-import re
+from typing import TypeVar
+
+from pydantic import BaseModel, ValidationError
 
 from src.config import settings
 from src.models.providers import (
@@ -25,6 +30,7 @@ from src.models.providers.anthropic import (
     ANTHROPIC_CONTEXT_TOKENS,
     ANTHROPIC_DEFAULT_MAX_TOKENS,
 )
+from src.models.schema import strict_schema
 from src.models.tokens import CHARS_PER_TOKEN, estimate_tokens
 
 __all__ = [
@@ -32,49 +38,28 @@ __all__ = [
     "ANTHROPIC_DEFAULT_MAX_TOKENS",
     "CHARS_PER_TOKEN",
     "ClaudeCodeError",
-    "JSONParseError",
     "LLMClient",
     "LLMResponse",
+    "StructuredOutputError",
     "estimate_tokens",
-    "parse_json",
 ]
 
-
-class JSONParseError(ValueError):
-    """An LLM reply in JSON mode that isn't valid JSON."""
-
-    def __init__(self, text: str):
-        super().__init__(f"reply is not valid JSON: {text[:200]!r}")
-        self.text = text
-        self.response: LLMResponse | None = None
+T = TypeVar("T", bound=BaseModel)
 
 
-_FENCE = re.compile(r"^```[a-zA-Z]*\s*\n?(.*?)\n?```\s*$", re.DOTALL)
+class StructuredOutputError(ValueError):
+    """A reply that doesn't validate into the requested model.
 
-
-def parse_json(text: str) -> dict:
-    """Parse a JSON object from an LLM reply.
-
-    Accepts a bare object, one wrapped in a ```json code fence, or one
-    surrounded by prose (the outermost {...} is tried). Raises JSONParseError
-    otherwise, and also if the JSON isn't an object.
+    `invalid_json` tells "not JSON at all" (a refusal, a reply cut off by
+    max_tokens) from "JSON of the wrong shape".
     """
-    text = text.strip()
-    fenced = _FENCE.match(text)
-    if fenced:
-        text = fenced.group(1).strip()
-    candidates = [text]
-    i, j = text.find("{"), text.rfind("}")
-    if i != -1 and j > i:
-        candidates.append(text[i : j + 1])
-    for candidate in candidates:
-        try:
-            data = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict):
-            return data
-    raise JSONParseError(text)
+
+    def __init__(self, response: LLMResponse, output: type[BaseModel], error: ValidationError):
+        self.response = response
+        self.text = response.text
+        self.invalid_json = any(e["type"] == "json_invalid" for e in error.errors())
+        what = "not valid JSON" if self.invalid_json else f"not a valid {output.__name__}"
+        super().__init__(f"reply is {what}: {response.text[:200]!r}")
 
 
 class LLMClient:
@@ -114,37 +99,50 @@ class LLMClient:
         self,
         prompt: str,
         system: str | None = None,
-        json_mode: bool = False,
+        schema: dict | None = None,
         temperature: float = 0.2,
         timeout: float = 600.0,
         max_tokens: int | None = None,
     ) -> LLMResponse:
-        """One completion. `max_tokens` caps the reply's length.
+        """One completion. `max_tokens` caps the reply's length; `schema`
+        constrains it (use generate_structured rather than passing one).
 
         Claude models take no temperature (the API rejects it), so
         `temperature` is ignored for "anthropic" and "claude-code".
         """
         return await self.backend.complete(
-            Request(prompt, system, json_mode, temperature, timeout, max_tokens)
+            Request(
+                prompt,
+                system=system,
+                schema=schema,
+                temperature=temperature,
+                timeout=timeout,
+                max_tokens=max_tokens,
+            )
         )
 
-    async def generate_json(
-        self, prompt: str, system: str | None = None, *, cost=None, **kw
-    ) -> dict:
-        """Call generate in JSON mode and parse the reply leniently.
+    async def generate_structured(
+        self,
+        prompt: str,
+        output: type[T],
+        system: str | None = None,
+        *,
+        cost=None,
+        **kw,
+    ) -> T:
+        """One reply as an instance of `output`, a Pydantic model.
 
         Pass the run's CostTracker as `cost`: the call's tokens are recorded
-        even when the reply can't be parsed, and parse failures are counted in
-        cost.json_failures. Raises JSONParseError (carrying the response) if
-        no JSON object can be recovered.
+        even when the reply doesn't validate, and such replies are counted in
+        cost.json_failures. Raises StructuredOutputError (carrying the
+        response) for them.
         """
-        resp = await self.generate(prompt, system=system, json_mode=True, **kw)
+        resp = await self.generate(prompt, system=system, schema=strict_schema(output), **kw)
         if cost is not None:
             cost.record_llm(resp)
         try:
-            return parse_json(resp.text)
-        except JSONParseError as exc:
-            exc.response = resp
+            return output.model_validate_json(resp.text)
+        except ValidationError as exc:
             if cost is not None:
                 cost.json_failures += 1
-            raise
+            raise StructuredOutputError(resp, output, exc) from exc

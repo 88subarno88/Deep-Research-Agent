@@ -34,9 +34,8 @@ class OllamaProvider(HTTPProvider):
             "stream": False,
             "options": options,
         }
-        if request.json_mode:
-            body["format"] = "json"
-            messages[-1]["content"] += "\n\nRespond with valid JSON only."
+        if request.schema:
+            body["format"] = request.schema  # grammar-constrained decoding
 
         # Ollama doesn't fail on an oversized prompt: it silently drops the
         # start. Say so, since that's where the instructions usually are.

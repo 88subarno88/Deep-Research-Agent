@@ -248,7 +248,9 @@ async def test_judge_run_writes_a_result_file_without_running_the_agent(tmp_path
         "run1",
         [output("q2", "Second."), output("q1", "First."), output("q3", "", error="Boom")],
     )
-    judge = _judge(by_kind(rating={"rating": 5, "reason": "good"}, claim={"claim": False}))
+    judge = _judge(
+        by_kind(rating={"rating": 5, "reason": "good"}, claim={"claim": False, "supported_by": []})
+    )
 
     path = await judge_run("run1", judge, runs_dir=tmp_path / "runs", results_dir=tmp_path / "res")
 

@@ -2,9 +2,10 @@
 Planner agent: query -> sub-questions + dependency graph.
 
 The dependency graph is what lets the orchestrator run independent work in
-parallel while still respecting "B needs A first". Output is validated into
-pydantic models; a malformed reply falls back to researching the question as
-a single step instead of failing the run.
+parallel while still respecting "B needs A first". The reply is constrained to
+the Plan schema; one that still doesn't validate (a refusal, a cut-off reply)
+falls back to researching the question as a single step instead of failing
+the run.
 """
 
 from __future__ import annotations
@@ -12,10 +13,10 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from src.config import settings
-from src.models.llm import JSONParseError, LLMClient
+from src.models.llm import LLMClient, StructuredOutputError
 from src.observability import CostTracker
 
 log = logging.getLogger(__name__)
@@ -36,15 +37,15 @@ class Plan(BaseModel):
 async def plan_query(query: str, llm: LLMClient, cost: CostTracker) -> Plan:
     """Split the question into sub-questions; fall back to the question itself.
 
-    A reply that isn't valid JSON or doesn't match the Plan schema used to fail
-    the whole question. Now the run continues with one sub-question, the
-    original question, and a warning is logged. Budget errors still propagate.
+    A reply that doesn't validate continues the run with one sub-question, the
+    original question, and logs a warning. Budget errors still propagate.
     """
     system = _PROMPT.replace("{max_subquestions}", str(settings.max_subquestions))
     try:
-        data = await llm.generate_json(f"Research question: {query}", system=system, cost=cost)
-        plan = Plan.model_validate(data)
-    except (JSONParseError, ValidationError) as exc:
+        plan = await llm.generate_structured(
+            f"Research question: {query}", Plan, system=system, cost=cost
+        )
+    except StructuredOutputError as exc:
         log.warning("planner reply unusable (%s); researching the question as one step", exc)
         return fallback_plan(query)
 

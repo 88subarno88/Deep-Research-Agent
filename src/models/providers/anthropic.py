@@ -47,19 +47,19 @@ class AnthropicProvider(Provider):
 
     async def complete(self, request: Request) -> LLMResponse:
         """Claude models take no temperature (the API rejects it), so none is sent."""
-        prompt = request.prompt
-        if request.json_mode:
-            prompt += "\n\nRespond with valid JSON only."
         kwargs: dict = {}
         if request.system:
             kwargs["system"] = request.system
         # Adaptive thinking is on by default; effort is set explicitly because
         # the default differs between models (medium on Haiku 5.5).
+        output_config: dict = {"effort": settings.anthropic_effort}
+        if request.schema:
+            output_config["format"] = {"type": "json_schema", "schema": request.schema}
         message = await self.sdk.messages.create(
             model=self.model,
             max_tokens=request.max_tokens or ANTHROPIC_DEFAULT_MAX_TOKENS,
-            messages=[{"role": "user", "content": prompt}],
-            output_config={"effort": settings.anthropic_effort},
+            messages=[{"role": "user", "content": request.prompt}],
+            output_config=output_config,
             timeout=request.timeout,
             **kwargs,
         )

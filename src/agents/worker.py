@@ -29,6 +29,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from src.config import settings
 from src.memory.chunker import chunk_text
 from src.memory.retrieval import Retriever
@@ -42,6 +44,14 @@ from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedi
 log = logging.getLogger(__name__)
 
 _GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader.txt").read_text()
+
+
+class GraderVerdict(BaseModel):
+    """The grader's reply: are the passages enough, and if not, what to search."""
+
+    sufficient: bool
+    reasoning: str
+    rewritten_query: str  # empty when sufficient
 
 
 _warned: set[str] = set()
@@ -125,14 +135,14 @@ class Worker:
             result.chunks = retrieved.chunks
 
             grade = await self._grade(sub_question, retrieved.chunks)
-            if grade.get("sufficient") or attempt == settings.max_corrective_retries:
-                if not grade.get("sufficient"):
+            if grade.sufficient or attempt == settings.max_corrective_retries:
+                if not grade.sufficient:
                     result.notes.append("retries exhausted; using best available context")
                 break
 
             # Corrective step: rewrite and retry.
             result.retries += 1
-            query = grade.get("rewritten_query") or query
+            query = grade.rewritten_query.strip() or query
             result.notes.append(f"corrective retry -> '{query[:60]}'")
 
         return result
@@ -266,16 +276,20 @@ class Worker:
             )
             log.debug("%s %s (%d chunks)", status, url, len(chunks))
 
-    async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> dict:
+    async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> GraderVerdict:
         if not chunks:
-            return {"sufficient": False, "rewritten_query": sub_question}
+            return GraderVerdict(
+                sufficient=False, reasoning="nothing retrieved", rewritten_query=sub_question
+            )
         context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
         prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         try:
-            return await self.llm.generate_json(prompt, system=_GRADER_PROMPT, cost=self.cost)
+            return await self.llm.generate_structured(
+                prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
+            )
         except BudgetExceeded:
             raise
         except Exception as exc:  # noqa: BLE001
             # Fail open: a grader hiccup shouldn't block the answer.
             log.warning("grader failed (%s); treating the context as sufficient", exc)
-            return {"sufficient": True}
+            return GraderVerdict(sufficient=True, reasoning="grader failed", rewritten_query="")

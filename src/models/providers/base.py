@@ -32,7 +32,9 @@ class LLMResponse:
 class Request:
     prompt: str
     system: str | None = None
-    json_mode: bool = False
+    # A JSON schema (src/models/schema.py) the reply must follow. Each adapter
+    # passes it to its API's structured output, which constrains decoding.
+    schema: dict | None = None
     temperature: float = 0.2  # ignored by providers whose API takes none (Claude)
     timeout: float = 600.0
     max_tokens: int | None = None  # caps the reply

@@ -357,6 +357,8 @@ deep-research-agent/
 │   │   ├── llm.py             # LLMClient: one model ("ollama/qwen2.5:7b"), any provider
 │   │   ├── providers/         # one adapter per API: ollama, gemini, anthropic,
 │   │   │                      #   claude_code, openai_compat (shared client + retries)
+│   │   ├── roles.py           # a model per role: planner, grader, synth
+│   │   ├── schema.py          # Pydantic model -> a JSON schema every API accepts
 │   │   ├── tokens.py          # prompt-size estimate
 │   │   ├── pricing.py         # USD per call, from list prices
 │   │   └── embeddings.py      # local sentence-transformers embedder
@@ -429,8 +431,10 @@ deep-research-agent/
   - `dense_only`: vector search only.
   - `hybrid`: vector search + keyword search, fused with Reciprocal Rank Fusion.
   - `rerank`: hybrid, then a cross-encoder re-scores the shortlist.
-- **`src/models/llm.py`** — one wrapper that can talk to either Gemini (cloud) or
-  Ollama (local), so the rest of the code doesn't care which model is used.
+- **`src/models/llm.py`** — one client for every model, local or cloud, so the
+  rest of the code doesn't care which model is used. JSON replies come from
+  each API's structured output, constrained to a Pydantic model's schema, not
+  dug out of free text ([ADR 0004](docs/adr/0004-provider-adapters.md)).
 - **`evals/generate.py`, `evals/judge.py`, `evals/compare.py`** — the measuring
   stick: run the agent once, judge the saved outputs, compare strategies with
   confidence intervals.

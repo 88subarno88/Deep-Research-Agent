@@ -1,9 +1,9 @@
 You are a RETRIEVAL GRADER. Given a sub-question and retrieved context passages,
 decide whether they are sufficient to answer it well.
 
-Return ONLY valid JSON:
+Return JSON:
 {"sufficient": true | false,
  "reasoning": "<one sentence>",
- "rewritten_query": "<a better search query, only if sufficient is false>"}
+ "rewritten_query": "<a better search query if sufficient is false, else an empty string>"}
 
 Be strict: if the passages are off-topic or thin, mark sufficient=false.

@@ -39,6 +39,23 @@ rest of the code sees.
   own client and retries 429 and 5xx with backoff. The `claude-code` adapter
   runs one `claude -p` process per call, so there is nothing to share.
 
+**Structured output from the API, not from the text.** A call that needs data
+names a Pydantic model (`LLMClient.generate_structured`). Its JSON schema goes
+to each API's own structured output, which constrains decoding: Ollama's
+`format`, OpenAI's `response_format` (`json_schema`, strict), Gemini's
+`responseJsonSchema`, Anthropic's `output_config.format`, and Claude Code's
+`--json-schema`. The reply is validated into the model; one that doesn't
+validate raises `StructuredOutputError` and is counted in the run's
+`json_failures`. The planner (`Plan`), the grader (`GraderVerdict`) and the
+judge (`CorrectnessVerdict`, `SentenceVerdict`) use it. `parse_json`, with its
+fence stripping and brace hunting, and the judge's coercion of `"5"` and
+`"true"`, are gone.
+
+The schemas differ in what they accept, so `src/models/schema.py` sends the
+subset all of them take: references inlined, every object closed
+(`additionalProperties: false`), every property required, and no numeric or
+length bounds (Anthropic rejects them; bounds are checked in code).
+
 ## Alternatives considered
 
 - **LiteLLM.** One dependency covers a hundred providers. But it is large,
@@ -55,6 +72,15 @@ rest of the code sees.
 - A new provider is one module and one line in `PROVIDERS`; nothing else
   changes.
 - Retries are the same for every HTTP provider and tested once.
+- A reply of the wrong shape can no longer happen on a provider that honours
+  the schema. Before this change, on the inputs of corpus v1 with qwen2.5:7b,
+  1 of 78 plans (a key written as `"id:"`) and 1 of 254 grades
+  (`rewritten_query: null`) didn't match their schema; see the S9 pull request
+  for the numbers after.
+- A fenced or prose-wrapped reply now counts as a failure instead of being
+  repaired: it means the provider ignored the schema, which should be seen.
+- Changing a reply model changes what the model is allowed to write, so the
+  judge's verdict models are part of the judging procedure, like its prompts.
 - Ollama's `/v1` endpoint works through the `openai` adapter, but doesn't send
   `num_ctx`: Ollama falls back to its default context and reloads the model when
   the window changes. Use the `ollama` adapter for Ollama.

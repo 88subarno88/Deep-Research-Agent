@@ -27,8 +27,9 @@ class GeminiProvider(HTTPProvider):
 
     async def complete(self, request: Request) -> LLMResponse:
         config: dict = {"temperature": request.temperature}
-        if request.json_mode:
+        if request.schema:
             config["responseMimeType"] = "application/json"
+            config["responseJsonSchema"] = request.schema
         if request.max_tokens:
             config["maxOutputTokens"] = request.max_tokens
         body: dict = {

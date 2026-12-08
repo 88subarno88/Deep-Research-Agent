@@ -5,21 +5,26 @@ from __future__ import annotations
 import socket
 
 import pytest
+from pydantic import BaseModel
 
 from src.memory.chunker import Chunk
 from tests.fakes import FakeLLM
 
 
+class Grade(BaseModel):
+    sufficient: bool
+
+
 async def test_fake_llm_replays_script_and_records_calls():
     llm = FakeLLM({"sufficient": True}, "plain text")
 
-    first = await llm.generate_json("grade this", system="grader")
+    first = await llm.generate_structured("grade this", Grade, system="grader")
     second = await llm.generate("write")
     third = await llm.generate("write again")  # script exhausted: last reply repeats
 
-    assert first == {"sufficient": True}
+    assert first == Grade(sufficient=True)
     assert (second.text, third.text) == ("plain text", "plain text")
-    assert [c["json_mode"] for c in llm.calls] == [True, False, False]
+    assert [c["schema"] is not None for c in llm.calls] == [True, False, False]
     assert llm.calls[0]["system"] == "grader"
     assert second.input_tokens > 0 and second.provider == "ollama"
 
