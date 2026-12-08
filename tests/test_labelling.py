@@ -145,7 +145,8 @@ def test_an_existing_sample_is_not_replaced(monkeypatch, tmp_path):
 
 
 def test_the_page_labels_an_answer_end_to_end(runs_dir, tmp_path, monkeypatch):
-    from streamlit.testing.v1 import AppTest
+    # The UI extra; CI's slimmer environment leaves it out.
+    AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
     sample = tmp_path / "sample.jsonl"
     labelling.write_jsonl(sample, [ENTRY])
