@@ -69,10 +69,12 @@ class Settings(BaseSettings):
 
     # Cross-encoder reranker for the `rerank` strategy, loaded once at setup.
     reranker_model: str = "BAAI/bge-reranker-base"
-    # On a 6 GB GPU, Ollama's qwen2.5:7b leaves no room for it: loading it on
-    # cuda ran out of memory. CPU is slower (~7 s per 20 passages vs 0.4 s)
-    # but can't starve the LLM. Use "cuda" when the GPU has room.
-    reranker_device: str = "cpu"
+    # "auto" is the GPU when there is one, else the CPU. On the GPU it runs in
+    # half precision: 0.12 s per 20 passages against ~7 s on the CPU, with the
+    # same top 5 on all 254 labelled sub-questions (evals/reranker_bench.py),
+    # in ~0.7 GB, which fits beside qwen2.5:7b on a 6 GB card (full precision
+    # didn't). Set "cpu" if the GPU is full.
+    reranker_device: str = "auto"
 
     # RAG knobs
     chunk_size_tokens: int = 500

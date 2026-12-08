@@ -19,6 +19,7 @@ Why each matters:
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -54,11 +55,39 @@ class RerankerUnavailable(RuntimeError):
     """The cross-encoder couldn't be loaded, so `rerank` can't run."""
 
 
+def reranker_device() -> str:
+    """The configured device, with "auto" resolved: the GPU if there is one."""
+    if settings.reranker_device != "auto":
+        return settings.reranker_device
+    try:
+        import torch
+    except ImportError:  # no ML stack (CI); a real load would fail anyway
+        return "cpu"
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
 @lru_cache(maxsize=1)
 def _load_reranker(model_name: str, device: str):
+    """The cross-encoder; in half precision on a GPU (same rankings, half the memory)."""
     from sentence_transformers import CrossEncoder
 
+    if device.startswith("cuda"):
+        import torch
+
+        return CrossEncoder(model_name, device=device, model_kwargs={"torch_dtype": torch.float16})
     return CrossEncoder(model_name, device=device)
+
+
+# One rerank at a time on a GPU: each takes ~0.1 s there, and concurrent ones
+# would add their activations to memory the LLM shares.
+_gpu_lock = threading.Lock()
+
+
+def _predict(model, pairs: list[tuple[str, str]], device: str):
+    if device.startswith("cuda"):
+        with _gpu_lock:
+            return model.predict(pairs)
+    return model.predict(pairs)
 
 
 def load_reranker():
@@ -68,11 +97,12 @@ def load_reranker():
     did when loading on a full GPU failed) would make the benchmark compare
     hybrid with itself.
     """
+    device = reranker_device()
     try:
-        return _load_reranker(settings.reranker_model, settings.reranker_device)
+        return _load_reranker(settings.reranker_model, device)
     except Exception as exc:
         raise RerankerUnavailable(
-            f"can't load reranker {settings.reranker_model} on {settings.reranker_device}: "
+            f"can't load reranker {settings.reranker_model} on {device}: "
             f"{exc!r}. If the GPU is full, set RERANKER_DEVICE=cpu."
         ) from exc
 
@@ -115,7 +145,7 @@ class Retriever:
         model = await asyncio.to_thread(load_reranker)  # cached after the first load
         pairs = [(query, c.content) for c in candidates]
         with span("rerank", candidates=len(pairs)):
-            scores = await asyncio.to_thread(model.predict, pairs)
+            scores = await asyncio.to_thread(_predict, model, pairs, reranker_device())
         for c, s in zip(candidates, scores, strict=True):
             c.score = float(s)
         return sorted(candidates, key=lambda c: c.score, reverse=True)
