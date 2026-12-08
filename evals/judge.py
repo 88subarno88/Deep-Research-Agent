@@ -48,6 +48,7 @@ from src.config import settings
 from src.logging_setup import configure_logging
 from src.models.llm import JSONParseError, LLMClient, estimate_tokens
 from src.models.providers import PROVIDERS, parse_spec
+from src.models.roles import judge_spec
 from src.observability import CostTracker
 
 log = logging.getLogger(__name__)
@@ -375,9 +376,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--run", required=True, metavar="RUN_ID", help="a directory in evals/runs/")
     ap.add_argument(
         "--judge",
-        default=f"ollama/{settings.ollama_model}",
+        default=judge_spec(),
         help="provider/model, e.g. ollama/qwen2.5:7b, anthropic/claude-haiku-5-5 "
-        "or claude-code/claude-haiku-5-5",
+        "or claude-code/claude-haiku-5-5 (default: JUDGE_MODEL, else the local Ollama model)",
     )
     ap.add_argument("--runs-dir", type=Path, default=RUNS_DIR)
     ap.add_argument("--results-dir", type=Path, default=RESULTS_DIR)

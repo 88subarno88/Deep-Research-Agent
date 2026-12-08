@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = ""
     openai_context_tokens: int = 128_000
+
+    # A model per role, "<provider>/<model>" (src/models/roles.py). Empty: the
+    # run's provider (--provider, else PRIMARY_PROVIDER) with its default model.
+    planner_model: str = ""
+    grader_model: str = ""
+    synth_model: str = ""  # also answers closed-book
+    judge_model: str = ""  # the eval judge; empty: ollama/<OLLAMA_MODEL>
     # Thinking effort for Claude calls: low | medium | high | xhigh | max.
     anthropic_effort: str = "medium"
     # Context window sent with every Ollama call. Ollama's default (4096) silently

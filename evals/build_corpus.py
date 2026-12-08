@@ -38,7 +38,6 @@ from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
 from evals.generate import (
     REPO_ROOT,
     DirtyTreeError,
-    agent_model,
     command_line,
     git_state,
     redacted_settings,
@@ -48,6 +47,7 @@ from src.config import settings
 from src.logging_setup import configure_logging
 from src.memory.store import MemoryStore
 from src.models.providers import PROVIDERS
+from src.models.roles import role_specs
 from src.observability import CostTracker
 from src.orchestrator import Orchestrator
 
@@ -200,7 +200,7 @@ async def build(
             "git": {**git, "allow_dirty": allow_dirty},
             "dataset": dataset,
             "provider": provider,
-            "agent_model": agent_model(provider),
+            "models": role_specs(provider),  # the live agent: every role
             "embedding_model": settings.embedding_model,
             "build_strategy": BUILD_STRATEGY,
             "settings": redacted_settings(),
