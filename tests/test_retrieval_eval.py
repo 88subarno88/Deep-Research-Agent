@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 import pytest
@@ -161,3 +162,56 @@ async def test_labelling_resumes_retries_failures_and_keeps_no_text(tmp_path, mo
     assert records["q1/sq2"]["cost"]["llm_calls"] == 1
     assert "content of" not in out.read_text()
     assert all(json.loads(line) for line in out.read_text().splitlines())
+
+
+# ---- the report ----
+
+
+def test_scores_of_one_ranking():
+    grades = {1: 0, 2: 2, 3: 1, 4: 0, 5: 0, 6: 0, 7: 1}
+    s = rv.scores([1, 2, 4, 5, 6, 3, 7], grades, min_grade=1)
+    assert s["recall"] == pytest.approx(1 / 3)  # 2 of {2, 3, 7} in the top 5
+    assert s["mrr"] == pytest.approx(1 / 2)
+    dcg = 3 / math.log2(3)  # grade 2 at rank 2
+    ideal = 3 / math.log2(2) + 1 / math.log2(3) + 1 / math.log2(4)
+    assert s["ndcg"] == pytest.approx(dcg / ideal)
+    assert rv.scores([2, 3, 7, 1, 4], grades)["ndcg"] == pytest.approx(1.0)
+    assert rv.scores([1, 4, 5], {1: 0, 4: 1, 5: 1}) is None  # nothing graded 2
+    assert rv.scores([1, 4], {1: 0, 4: 0, 9: 2})["mrr"] == 0.0
+    assert rv.scores([1, 2], grades)["recall"] == 1.0  # the only 2 is found
+    # Capped: with 7 relevant chunks, 5 of them in the top 5 is full recall.
+    many = {i: 2 for i in range(1, 8)}
+    assert rv.scores([1, 2, 3, 4, 5], many)["recall"] == 1.0
+    assert rv.scores([1, 2, 3, 99, 98], many | {99: 0, 98: 0})["recall"] == pytest.approx(3 / 5)
+
+
+def _ranked(key, order):
+    return {"key": key, "qid": key.split("/")[0],
+            "rankings": {"dense_only": [[i, 0.0] for i in order],
+                         "hybrid": [[i, 0.0] for i in reversed(order)],
+                         "rerank": [[i, 0.0] for i in order]}}  # fmt: skip
+
+
+def test_report_averages_subquestions_within_a_question():
+    rankings = [_ranked("q1/sq1", [1, 2]), _ranked("q1/sq2", [3, 4]), _ranked("q2/sq1", [5, 6]),
+                _ranked("q3/sq1", [7, 8])]  # fmt: skip
+    qrels = {"q1/sq1": {1: 2, 2: 0}, "q1/sq2": {3: 0, 4: 2}, "q2/sq1": {5: 0, 6: 0}}
+    pq = rv.per_question(rankings, qrels)
+    assert pq["dense_only"]["q1"]["mrr"] == pytest.approx((1 + 1 / 2) / 2)
+    assert set(pq["dense_only"]) == {"q1"}  # q2: nothing relevant; q3: not labelled
+    text = rv.report(rankings, qrels, {"q1": "definition"}, "ollama/fake")
+    assert "3 of 4 sub-questions labelled" in text
+    assert "1 sub-questions have no relevant chunk" in text
+    assert "| dense_only | 1 |" in text and "hybrid - dense_only" in text
+
+
+def test_label_agreement_between_two_models():
+    a = {"k1": {1: 2, 2: 0, 3: 1}, "k2": {4: 0}}
+    b = {"k1": {1: 2, 2: 1, 3: 1}}
+    ag = rv.label_agreement(a, b)
+    assert (ag["subquestions"], ag["chunks"]) == (1, 3)
+    assert ag["exact"] == pytest.approx(2 / 3)
+    assert ag["confusion"][(0, 1)] == 1
+    rankings = [_ranked("k1/x", [1, 2, 3]) | {"key": "k1"}]
+    text = rv.agreement_section(a, b, rankings, ("haiku", "sonnet"))
+    assert "not with people" in text and "| haiku |" in text and "| sonnet |" in text

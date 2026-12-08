@@ -25,14 +25,21 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import random
 import sys
+from collections import Counter, defaultdict
+from itertools import combinations
 from pathlib import Path
+from statistics import mean
 from typing import Literal
 
 from pydantic import BaseModel
 
 from evals import corpus as corpora
+from evals.calibrate import cohen_kappa
+from evals.compare import bootstrap_ci, holm, paired_bootstrap_p
+from evals.dataset import QUESTION_TYPES, load_dataset
 from evals.generate import git_state
 from evals.judge import Judge, run_bounded
 from evals.labelling import LABELS_DIR, read_jsonl
@@ -219,6 +226,232 @@ async def label(judge: Judge, rows: list[dict], store: MemoryStore, out: Path) -
     return len(todo) - failures, failures
 
 
+# ---- the report ----
+
+K = 5  # what the agent keeps per sub-question (settings.retrieval_k)
+# Relevant, for recall and MRR: graded 2, "answers it". The pools are rich
+# (most chunks get at least a 1), so 1 would count nearly the whole pool.
+MIN_GRADE = 2
+
+
+def load_qrels(path: Path) -> dict[str, dict[int, int]]:
+    return {r["key"]: {int(i): g for i, g in r["grades"].items()} for r in read_jsonl(path)}
+
+
+def scores(ranking: list[int], grades: dict[int, int], min_grade: int = MIN_GRADE) -> dict | None:
+    """recall@K, MRR and nDCG@K of one ranking; None if the pool has nothing relevant.
+
+    Recall is capped, as in BEIR: the relevant chunks in the top K over the
+    most the top K could hold, min(relevant in the pool, K). MRR is 1 over
+    the rank of the first relevant chunk in the top POOL_DEPTH, 0 if none.
+    nDCG uses the grades as gains (2^g - 1) and the pool's best order as ideal.
+    """
+    relevant = {i for i, g in grades.items() if g >= min_grade}
+    if not relevant:
+        return None
+    first = next((n for n, i in enumerate(ranking, 1) if i in relevant), None)
+
+    def dcg(gs: list[int]) -> float:
+        return sum((2**g - 1) / math.log2(n + 1) for n, g in enumerate(gs[:K], 1))
+
+    ideal = dcg(sorted(grades.values(), reverse=True))
+    return {
+        "recall": len(relevant & set(ranking[:K])) / min(len(relevant), K),
+        "mrr": 1 / first if first else 0.0,
+        "ndcg": dcg([grades.get(i, 0) for i in ranking]) / ideal,
+    }
+
+
+METRIC_NAMES = {"recall": f"Recall@{K}", "mrr": "MRR", "ndcg": f"nDCG@{K}"}
+
+
+def per_question(
+    rankings: list[dict], qrels: dict[str, dict[int, int]], min_grade: int = MIN_GRADE
+) -> dict[str, dict[str, dict[str, float]]]:
+    """strategy -> question id -> metric -> mean over its sub-questions.
+
+    Only sub-questions with labels and at least one relevant pooled chunk
+    count; a question with none of those is left out.
+    """
+    sums: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    for row in rankings:
+        grades = qrels.get(row["key"])
+        if grades is None:
+            continue
+        for strategy in STRATEGIES:
+            s = scores([i for i, _ in row["rankings"][strategy]], grades, min_grade)
+            if s is None:
+                continue
+            for metric, v in s.items():
+                sums[strategy][row["qid"]][metric].append(v)
+    return {
+        strategy: {qid: {m: mean(vs) for m, vs in ms.items()} for qid, ms in qs.items()}
+        for strategy, qs in sums.items()
+    }
+
+
+def grade_counts(qrels: dict[str, dict[int, int]]) -> Counter:
+    return Counter(g for grades in qrels.values() for g in grades.values())
+
+
+def _ci(values: list[float]) -> str:
+    ci = bootstrap_ci(values)
+    return f"{mean(values):.3f}" + (f" [{ci[0]:.2f}, {ci[1]:.2f}]" if ci else "")
+
+
+def summary_table(pq: dict) -> str:
+    lines = [
+        "| Strategy | Questions | " + " | ".join(METRIC_NAMES.values()) + " |",
+        "|---|---|" + "---|" * len(METRIC_NAMES),
+    ]
+    for strategy in STRATEGIES:
+        qs = pq.get(strategy, {})
+        cells = [_ci([q[m] for q in qs.values()]) if qs else "-" for m in METRIC_NAMES]
+        lines.append(f"| {strategy} | {len(qs)} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def paired_table(pq: dict) -> str:
+    """Each pair of strategies on the questions both cover; Holm over the whole table."""
+    tests = []
+    for a, b in combinations(STRATEGIES, 2):
+        shared = sorted(set(pq.get(a, {})) & set(pq.get(b, {})))
+        for m in METRIC_NAMES:
+            diffs = [pq[b][q][m] - pq[a][q][m] for q in shared]
+            if diffs:
+                tests.append((f"{b} - {a}", m, diffs))
+    adjusted = holm([paired_bootstrap_p(d) for _, _, d in tests])
+    lines = ["| Comparison | Metric | Difference [95% CI] | p (Holm) |", "|---|---|---|---|"]
+    for (name, m, diffs), p in zip(tests, adjusted, strict=True):
+        ci = bootstrap_ci(diffs)
+        cell = f"{mean(diffs):+.3f}" + (f" [{ci[0]:+.2f}, {ci[1]:+.2f}]" if ci else "")
+        lines.append(f"| {name} | {METRIC_NAMES[m]} | {cell} | {p:.3f} |")
+    return "\n".join(lines)
+
+
+def type_table(pq: dict, types: dict[str, str], metric: str = "ndcg") -> str:
+    present = [t for t in QUESTION_TYPES if any(types.get(q) == t for s in pq.values() for q in s)]
+    lines = [
+        f"| {METRIC_NAMES[metric]} | " + " | ".join(present) + " |",
+        "|---|" + "---|" * len(present),
+    ]
+    for strategy in STRATEGIES:
+        cells = []
+        for t in present:
+            vs = [v[metric] for q, v in pq.get(strategy, {}).items() if types.get(q) == t]
+            cells.append(f"{mean(vs):.3f} (n={len(vs)})" if vs else "-")
+        lines.append(f"| {strategy} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def label_agreement(a: dict[str, dict[int, int]], b: dict[str, dict[int, int]]) -> dict:
+    """Two labellers on the chunks both graded: kappa on 0/1/2 and on relevant or not."""
+    pairs = [(a[k][i], b[k][i]) for k in sorted(set(a) & set(b)) for i in a[k] if i in b[k]]
+    binary = [(x >= MIN_GRADE, y >= MIN_GRADE) for x, y in pairs]
+    return {
+        "subquestions": len(set(a) & set(b)),
+        "chunks": len(pairs),
+        "exact": mean(x == y for x, y in pairs) if pairs else None,
+        "kappa": cohen_kappa(pairs),
+        "binary_kappa": cohen_kappa(binary),
+        "confusion": Counter(pairs),
+    }
+
+
+def agreement_section(main_qrels: dict, check_qrels: dict, rankings: list[dict], names) -> str:
+    ag = label_agreement(main_qrels, check_qrels)
+    if not ag["chunks"]:
+        return ""
+    first, second = names
+    lines = [
+        f"### Label agreement: {first} vs {second}",
+        "",
+        f"Both models graded {ag['chunks']} chunks of {ag['subquestions']} sub-questions. "
+        "This is agreement between two models of one family, not with people.",
+        "",
+        f"- Same grade: {ag['exact']:.0%}; Cohen's kappa on 0/1/2: {_num(ag['kappa'])}",
+        f"- Relevant or not (grade >= {MIN_GRADE}): kappa {_num(ag['binary_kappa'])}",
+        "",
+        f"| {first} \\ {second} | 0 | 1 | 2 |",
+        "|---|---|---|---|",
+    ]
+    for x in (0, 1, 2):
+        lines.append(
+            f"| {x} | " + " | ".join(str(ag["confusion"][(x, y)]) for y in (0, 1, 2)) + " |"
+        )
+    subset = [r for r in rankings if r["key"] in check_qrels]
+    lines += [
+        "",
+        f"The same sub-questions scored with each model's labels ({METRIC_NAMES['ndcg']}):",
+        "",
+    ]
+    lines += ["| Labels | " + " | ".join(STRATEGIES) + " |", "|---|" + "---|" * len(STRATEGIES)]
+    for name, q in ((first, main_qrels), (second, check_qrels)):
+        pq = per_question(subset, q)
+        cells = [
+            f"{mean(v['ndcg'] for v in pq[s].values()):.3f}" if pq.get(s) else "-"
+            for s in STRATEGIES
+        ]
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def _num(v: float | None) -> str:
+    return "-" if v is None else f"{v:.2f}"
+
+
+def report(
+    rankings: list[dict],
+    qrels: dict[str, dict[int, int]],
+    types: dict[str, str],
+    judge: str,
+    check: tuple[str, dict[str, dict[int, int]]] | None = None,
+) -> str:
+    pq = per_question(rankings, qrels)
+    counts = grade_counts(qrels)
+    labelled = [r for r in rankings if r["key"] in qrels]
+    empty = sum(1 for r in labelled if not any(g >= MIN_GRADE for g in qrels[r["key"]].values()))
+    total = sum(counts.values())
+    parts = [
+        f"## Retrieval (corpus {CORPUS}, labels by {judge})",
+        "",
+        f"{len(labelled)} of {len(rankings)} sub-questions labelled; "
+        f"{total} pooled chunks graded "
+        + ", ".join(f"{g}: {counts[g]} ({counts[g] / total:.0%})" for g in (2, 1, 0))
+        + f". {empty} sub-questions have no relevant chunk in the pool and are left out. "
+        f"Relevant means grade >= {MIN_GRADE}. Means over questions, 95% bootstrap CIs.",
+        "",
+        summary_table(pq),
+        "",
+        "Paired differences per question (bootstrap, Holm-adjusted over the table):",
+        "",
+        paired_table(pq),
+        "",
+        "By question type:",
+        "",
+        type_table(pq, types),
+    ]
+    if check:
+        section = agreement_section(qrels, check[1], rankings, (judge, check[0]))
+        if section:
+            parts += ["", section]
+    return "\n".join(parts) + "\n"
+
+
+def _report_command(spec: str, check_spec: str | None) -> None:
+    rankings = read_jsonl(RANKINGS_PATH)
+    judge = Judge.from_spec(spec)
+    qrels = load_qrels(labels_path(judge))
+    if not qrels:
+        sys.exit(f"error: no labels at {labels_path(judge)}; run `label` first")
+    check = None
+    if check_spec:
+        second = Judge.from_spec(check_spec)
+        check = (second.spec, load_qrels(labels_path(second, check=True)))
+    types = {r["id"]: r.get("type") for r in load_dataset()}
+    print(report(rankings, qrels, types, judge.spec, check))
+
+
 # ---- commands ----
 
 
@@ -288,12 +521,17 @@ def main(argv: list[str] | None = None) -> None:
     lab = sub.add_parser("label", help="grade the pooled chunks with a model")
     lab.add_argument("--judge", default=LABEL_JUDGE, help="provider/model")
     lab.add_argument("--check", action="store_true", help=f"only a random {CHECK_SHARE:.0%}")
+    rep = sub.add_parser("report", help="recall@5, MRR and nDCG@5 per strategy")
+    rep.add_argument("--judge", default=LABEL_JUDGE, help="whose labels to score with")
+    rep.add_argument("--check", metavar="PROVIDER/MODEL", help="the second labeller, to compare")
     args = ap.parse_args(argv)
     configure_logging()
     if args.command == "pool":
         asyncio.run(_pool_command())
     elif args.command == "label":
         asyncio.run(_label_command(args.judge, args.check))
+    elif args.command == "report":
+        _report_command(args.judge, args.check)
 
 
 if __name__ == "__main__":
