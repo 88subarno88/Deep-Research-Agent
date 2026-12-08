@@ -4,7 +4,7 @@
 # to use its slimmer environment (see .github/workflows/ci.yml).
 RUN ?= uv run --frozen
 
-.PHONY: check lint test test-integration format db corpus corpus-restore corpus-verify \
+.PHONY: check lint test test-integration retrieval-gate format db corpus corpus-restore corpus-verify \
 	eval eval-smoke reproduce label
 
 # Benchmark knobs: make eval STRATEGY=rerank CORPUS=v1 JUDGE=ollama/qwen2.5:7b
@@ -31,7 +31,12 @@ test:
 ## Tests against a real Postgres with pgvector. Start it first: docker compose up -d
 ## They create and drop their own databases; TEST_DATABASE_URL picks the server.
 test-integration:
-	$(RUN) pytest -m integration
+	$(RUN) pytest -m integration --ignore=tests/integration/test_retrieval_gate.py
+
+## Retrieval regression gate: dense and hybrid search on the mini corpus must
+## not score below tests/fixtures/retrieval_mini/expected.json. Needs Postgres.
+retrieval-gate:
+	$(RUN) pytest -m integration tests/integration/test_retrieval_gate.py
 
 ## Rewrite files to fix formatting and auto-fixable lint findings.
 format:

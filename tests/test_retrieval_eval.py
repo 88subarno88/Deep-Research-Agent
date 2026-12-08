@@ -246,3 +246,49 @@ def test_the_threshold_is_where_chunks_above_it_answer_often_enough():
     assert rv.choose_threshold(rows) == 0.76  # all graded-2 chunks above, none of the rest
     text = rv.threshold_report(rankings, {"q1/sq1": grades}, {"q1/sq1": dense}, current=0.8)
     assert "AUC 1.00" in text and "(current)" in text
+
+
+# ---- the mini corpus for the CI gate ----
+
+
+def test_the_mini_corpus_hides_words_but_keeps_their_positions():
+    from evals.retrieval_gate import FILLER, hashed_text, positions, token
+
+    tsv = "'bi-encod':5 'bi':6 'encod':7,11 'cross':9 'it''s':2A 'cat':1"
+    assert positions(tsv)[7] == ["encod"] and positions(tsv)[2] == ["it's"]
+    words = hashed_text(b"k" * 32, tsv).split()
+    assert len(words) == 11 and words[2] == FILLER  # position 3 held a stop word
+    assert words[6] == words[10] == token(b"k" * 32, "encod")  # the same word, the same token
+    assert words[6] != token(b"another key" * 3, "encod")
+    assert "encod" not in " ".join(words)
+
+
+def test_a_rotation_keeps_cosine_similarity():
+    np = pytest.importorskip("numpy")
+    from evals.retrieval_gate import random_rotation, rotate
+
+    rng = np.random.default_rng(0)
+    a, b = rng.standard_normal(384), rng.standard_normal(384)
+    r = random_rotation(384, seed=1)
+    ra, rb = np.array(rotate(r, a)), np.array(rotate(r, b))
+    cos = a @ b / np.linalg.norm(a) / np.linalg.norm(b)
+    assert ra @ rb / np.linalg.norm(ra) / np.linalg.norm(rb) == pytest.approx(cos, abs=1e-4)
+    assert not np.allclose(ra, a, atol=0.1)
+
+
+def test_the_committed_mini_corpus_is_consistent():
+    from evals import retrieval_gate as gate
+
+    chunks, fixture = gate.load_fixture()
+    ids = {c["id"] for c in chunks}
+    assert len(ids) == len(chunks) == gate.SIZE
+    assert all(len(c["embedding"]) == 384 for c in chunks)
+    # Only hashes and filler: no readable words.
+    assert all(set(c["text"].split()) <= {gate.FILLER} | {w for w in c["text"].split()
+               if re.fullmatch(r"h[0-9a-f]{11}0", w)} for c in chunks)  # fmt: skip
+    assert len({q["qid"] for q in fixture["queries"]}) == gate.QUESTIONS
+    for q in fixture["queries"]:
+        assert {int(i) for i in q["grades"]} <= ids
+        assert any(g >= rv.MIN_GRADE for g in q["grades"].values())
+        assert all(re.fullmatch(r"h[0-9a-f]{11}0|the", w) for w in q["query"].split())
+    assert set(json.loads(gate.EXPECTED_PATH.read_text())) == set(gate.STRATEGIES)
