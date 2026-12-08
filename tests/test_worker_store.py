@@ -14,7 +14,7 @@ from src.memory.retrieval import Retriever
 from src.observability import CostTracker
 from src.tools.scrape import ScrapedPage
 from src.tools.search import SearchResult
-from tests.fakes import FakeLLM, subword_tokens
+from tests.fakes import GRADE_SUFFICIENT, FakeLLM, subword_tokens
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def worker(fake_store, fake_embedder):
         fake_store,
         Retriever(fake_store, fake_embedder),
         fake_embedder,
-        FakeLLM({"sufficient": True}),
+        FakeLLM(GRADE_SUFFICIENT),
         CostTracker(),
         retrieval_strategy="hybrid",  # rerank would load the real cross-encoder
     )
@@ -289,7 +289,7 @@ def _mode_worker(fake_store, fake_embedder, mode, llm=None):
         fake_store,
         Retriever(fake_store, fake_embedder),
         fake_embedder,
-        llm or FakeLLM({"sufficient": True}),
+        llm or FakeLLM(GRADE_SUFFICIENT),
         CostTracker(),
         retrieval_strategy="hybrid",
         mode=mode,
@@ -331,3 +331,19 @@ async def test_build_mode_fetches_even_when_memory_has_good_matches(
     assert not built.used_memory_only and built.queries == ["bm25"]
     assert backup_tools.tavily_calls == 1
     assert {WIKI.url, PAPER.url, "https://web.example"} <= _stored(fake_store)
+
+
+def _grade(sufficient: bool, rewrite: str = "") -> dict:
+    return {"sufficient": sufficient, "reasoning": "r", "rewritten_query": rewrite}
+
+
+@pytest.mark.parametrize(
+    ("rewrite", "second_query"), [("bm25 ranking function", "bm25 ranking function"), ("", "bm25")]
+)
+async def test_an_insufficient_grade_retries_with_the_rewritten_query(
+    fake_store, fake_embedder, backup_tools, rewrite, second_query
+):
+    grader = FakeLLM(_grade(False, rewrite), _grade(True))
+    result = await _mode_worker(fake_store, fake_embedder, "build", grader).run("bm25")
+    assert result.queries == ["bm25", second_query] and result.retries == 1
+    assert len(grader.calls) == 2 and grader.calls[0]["schema"] is not None

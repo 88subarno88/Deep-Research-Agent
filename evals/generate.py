@@ -51,6 +51,8 @@ from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.memory.store import MemoryStore
+from src.models.providers import PROVIDERS, parse_spec
+from src.models.roles import role_specs
 from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator, RunResult
 
 log = logging.getLogger(__name__)
@@ -122,8 +124,16 @@ def _file_sha256(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
-def agent_model(provider: str) -> str:
-    return settings.ollama_model if provider == "ollama" else settings.gemini_model
+def run_models(strategy: str, provider: str, frozen: bool) -> dict[str, str]:
+    """The model of each role the run uses (src/models/roles.py).
+
+    Closed-book answers and runs on a frozen corpus (saved plans, no grading)
+    only call the synthesizer.
+    """
+    specs = role_specs(provider)
+    if strategy == "closed_book" or frozen:
+        return {"synth": specs["synth"]}
+    return specs
 
 
 def build_manifest(
@@ -136,6 +146,7 @@ def build_manifest(
     git: dict,
     allow_dirty: bool,
     corpus: dict,
+    models: dict[str, str],
 ) -> dict:
     return {
         "run_id": run_id,
@@ -143,7 +154,7 @@ def build_manifest(
         "command": command_line(),
         "strategy": strategy,
         "provider": provider,
-        "agent_model": agent_model(provider),
+        "models": models,
         "embedding_model": None if strategy == "closed_book" else settings.embedding_model,
         "git": {**git, "allow_dirty": allow_dirty},
         "dataset": {
@@ -265,6 +276,7 @@ async def generate(
     await orch.setup()
     corpus_info = await _corpus_info(orch, corpus, corpus_manifest)
 
+    models = run_models(strategy, provider, frozen=corpus is not None)
     if resume:
         run_dir = runs_dir / resume
         manifest = json.loads((run_dir / "manifest.json").read_text())
@@ -274,9 +286,12 @@ async def generate(
             raise ValueError(f"run {resume} was made at commit {manifest['git']['commit'][:7]}")
         if manifest["corpus"].get("version") != corpus:
             raise ValueError(f"run {resume} used corpus {manifest['corpus'].get('version')}")
+        if manifest.get("models") != models:
+            raise ValueError(f"run {resume} used the models {manifest.get('models')}, not {models}")
     else:
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-        run_id = f"{stamp}-{strategy}-{provider}-{git['commit'][:7]}"
+        writer = parse_spec(models["synth"])[0]  # the writer's provider names the run
+        run_id = f"{stamp}-{strategy}-{writer}-{git['commit'][:7]}"
         run_dir = runs_dir / run_id
         run_dir.mkdir(parents=True)
         manifest = build_manifest(
@@ -289,6 +304,7 @@ async def generate(
             git,
             allow_dirty,
             corpus_info,
+            models,
         )
         _write_manifest(run_dir, manifest)
 
@@ -336,6 +352,7 @@ async def generate(
         manifest["outputs"] = len(read_outputs(run_dir))
         _write_manifest(run_dir, manifest)
         await orch.store.close()
+        await orch.aclose()
     return run_dir
 
 
@@ -371,7 +388,7 @@ def _write_manifest(run_dir: Path, manifest: dict) -> None:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--strategy", default=DEFAULT_STRATEGY, choices=STRATEGIES)
-    ap.add_argument("--provider", default=settings.primary_provider, choices=["ollama", "gemini"])
+    ap.add_argument("--provider", default=settings.primary_provider, choices=list(PROVIDERS))
     ap.add_argument("--limit", type=int, help="only the first N questions")
     ap.add_argument("--allow-dirty", action="store_true", help="run with uncommitted changes")
     ap.add_argument("--resume", metavar="RUN_ID", help="continue an interrupted run")

@@ -32,16 +32,11 @@ async def test_valid_json():
     ]
 
 
-async def test_json_in_a_code_fence():
-    reply = "```json\n" + json.dumps(GOOD) + "\n```"
-    plan = await plan_query(QUESTION, FakeLLM(reply), CostTracker())
-    assert len(plan.subquestions) == 2
-
-
 @pytest.mark.parametrize(
     "reply",
     [
         "Sorry, I can't help with that.",  # not JSON
+        "```json\n" + json.dumps(GOOD) + "\n```",  # the provider ignored the schema
         '{"subquestions": "q1"}',  # wrong shape
         '{"steps": []}',  # missing key
         '{"subquestions": [{"id": "q1"}]}',  # missing question

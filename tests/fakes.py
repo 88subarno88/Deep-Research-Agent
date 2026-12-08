@@ -18,11 +18,14 @@ from itertools import count
 from src.memory.store import EmbeddingModelMismatch, Retrieved, content_hash
 from src.models.llm import LLMClient, LLMResponse
 
+# A grader reply that accepts the passages (src/agents/worker.py GraderVerdict).
+GRADE_SUFFICIENT = {"sufficient": True, "reasoning": "on topic", "rewritten_query": ""}
+
 
 class FakeLLM(LLMClient):
     """Returns scripted replies, in order, and records every call.
 
-    generate_json is the real LLMClient one, so JSON parsing and cost
+    generate_structured is the real LLMClient one, so validation and cost
     recording behave exactly as in production.
 
     A reply can be a string, a dict (serialised to JSON), an exception
@@ -39,16 +42,15 @@ class FakeLLM(LLMClient):
     ):
         if not replies:
             raise ValueError("FakeLLM needs at least one scripted reply")
+        super().__init__(provider, model)
         self.replies = list(replies)
-        self.provider = provider
-        self.model = model
         self.calls: list[dict] = []
 
     async def generate(
         self,
         prompt: str,
         system: str | None = None,
-        json_mode: bool = False,
+        schema: dict | None = None,
         temperature: float = 0.2,
         timeout: float = 600.0,
         max_tokens: int | None = None,
@@ -58,7 +60,7 @@ class FakeLLM(LLMClient):
             {
                 "prompt": prompt,
                 "system": system,
-                "json_mode": json_mode,
+                "schema": schema,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
             }

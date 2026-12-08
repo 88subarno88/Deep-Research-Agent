@@ -24,16 +24,31 @@ class Settings(BaseSettings):
     # Optional: Claude as an eval judge. Without it the SDK also accepts an
     # `ant auth login` profile.
     anthropic_api_key: str = ""
+    # Optional: any OpenAI-compatible server (provider "openai"); local servers
+    # such as vLLM or llama.cpp usually need no key.
+    openai_api_key: str = ""
 
     # Database (matches the docker-compose Postgres+pgvector service, host port 5433)
     database_url: str = "postgresql://research:research@localhost:5433/research"
 
-    # Model registry
-    primary_provider: str = "gemini"  # "gemini" | "ollama"
+    # Model registry: each provider's default model (src/models/providers/)
+    primary_provider: str = "gemini"  # ollama | gemini | anthropic | claude-code | openai
     gemini_model: str = "gemini-2.5-flash"
     ollama_model: str = "qwen2.5:7b"  # fits RTX 4050 6GB, good at JSON
     ollama_base_url: str = "http://localhost:11434"
     anthropic_model: str = "claude-haiku-5-5"
+    # OpenAI-compatible API: OpenAI itself, vLLM, llama.cpp's server, Ollama's
+    # /v1 endpoint... No default model: name one (openai/<model>).
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = ""
+    openai_context_tokens: int = 128_000
+
+    # A model per role, "<provider>/<model>" (src/models/roles.py). Empty: the
+    # run's provider (--provider, else PRIMARY_PROVIDER) with its default model.
+    planner_model: str = ""
+    grader_model: str = ""
+    synth_model: str = ""  # also answers closed-book
+    judge_model: str = ""  # the eval judge; empty: ollama/<OLLAMA_MODEL>
     # Thinking effort for Claude calls: low | medium | high | xhigh | max.
     anthropic_effort: str = "medium"
     # Context window sent with every Ollama call. Ollama's default (4096) silently

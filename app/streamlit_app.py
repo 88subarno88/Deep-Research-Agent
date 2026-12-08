@@ -285,6 +285,7 @@ async def _run_agent(question, provider, strategy):
     finally:
         if hasattr(orch, "store") and hasattr(orch.store, "close"):
             await orch.store.close()
+        await orch.aclose()
 
 
 def _load_results(judge_slug):

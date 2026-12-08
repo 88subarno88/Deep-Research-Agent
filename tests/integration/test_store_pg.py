@@ -13,7 +13,7 @@ from src.memory.chunker import Chunk
 from src.memory.retrieval import Retriever
 from src.memory.store import EmbeddingModelMismatch
 from src.observability import CostTracker
-from tests.fakes import FakeEmbedder, FakeLLM
+from tests.fakes import GRADE_SUFFICIENT, FakeEmbedder, FakeLLM
 from tests.integration.conftest import INTEGRATION
 
 pytestmark = INTEGRATION
@@ -41,7 +41,7 @@ def worker(pg_store):
         pg_store,
         Retriever(pg_store, embedder),
         embedder,
-        FakeLLM({"sufficient": True}),
+        FakeLLM(GRADE_SUFFICIENT),
         CostTracker(),
     )
 

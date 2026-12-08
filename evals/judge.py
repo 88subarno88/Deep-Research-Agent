@@ -9,9 +9,10 @@ the judge's identity and its token cost. It never calls the agent, so the same
 run can be re-judged with another model in minutes.
 
 Questions whose generation failed are not scored 0: they're counted in
-error_rate, and every mean is taken over the questions that succeeded. A judge
-reply that can't be parsed leaves that one metric empty (null) for that
-question and is counted in judge_failures.
+error_rate, and every mean is taken over the questions that succeeded. Each
+judgment is constrained to a schema (CorrectnessVerdict, SentenceVerdict); a
+reply that still doesn't validate (a refusal, say) leaves that one metric empty
+(null) for that question and is counted in judge_failures.
 
 Metrics:
   correctness     the answer against the reference, rubric 1-5 mapped to 0-1
@@ -40,13 +41,18 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean
+from typing import Literal, TypeVar
+
+from pydantic import BaseModel
 
 from evals.citations import citation_precision, citation_recall, invalid_marker_rate
 from evals.claims import cited_numbers, split_sentences
 from evals.generate import RUNS_DIR, git_state, read_outputs
 from src.config import settings
 from src.logging_setup import configure_logging
-from src.models.llm import JSONParseError, LLMClient, estimate_tokens
+from src.models.llm import LLMClient, StructuredOutputError, estimate_tokens
+from src.models.providers import PROVIDERS, parse_spec
+from src.models.roles import judge_spec
 from src.observability import CostTracker
 
 log = logging.getLogger(__name__)
@@ -57,7 +63,8 @@ RESULTS_DIR = Path(__file__).parent / "results"
 # ---- the judge ----
 
 
-JUDGE_PROVIDERS = ("ollama", "gemini", "anthropic", "claude-code")
+JUDGE_PROVIDERS = tuple(PROVIDERS)
+T = TypeVar("T", bound=BaseModel)
 
 
 @dataclass
@@ -74,12 +81,7 @@ class Judge:
     def from_spec(cls, spec: str) -> Judge:
         """'ollama/qwen2.5:7b', 'gemini/gemini-2.5-flash', 'anthropic/claude-haiku-5-5'
         (API key) or 'claude-code/claude-haiku-5-5' (your Claude Code sign-in)."""
-        provider, sep, model = spec.partition("/")
-        if not sep or provider not in JUDGE_PROVIDERS or not model:
-            raise ValueError(
-                f"judge must look like '<provider>/<model>' with provider one of "
-                f"{', '.join(JUDGE_PROVIDERS)}: {spec!r}"
-            )
+        provider, model = parse_spec(spec, what="judge")
         return cls(provider, model, LLMClient(provider=provider, model=model))
 
     @property
@@ -96,13 +98,13 @@ class Judge:
         """The spec as a file-name-safe string."""
         return re.sub(r"[^A-Za-z0-9.]+", "-", self.spec).strip("-")
 
-    async def ask(self, prompt: str, system: str) -> dict | None:
-        """One JSON judgment, or None if the reply was unusable."""
+    async def ask(self, prompt: str, system: str, output: type[T]) -> T | None:
+        """One judgment as an `output` instance, or None if the reply was unusable."""
         try:
-            return await self.llm.generate_json(
-                prompt, system=system, temperature=0.0, cost=self.cost
+            return await self.llm.generate_structured(
+                prompt, output, system=system, temperature=0.0, cost=self.cost
             )
-        except JSONParseError as exc:
+        except StructuredOutputError as exc:
             self.failures += 1
             log.warning("judge reply unusable: %s", exc)
             return None
@@ -125,7 +127,12 @@ Rules:
 - "The sources don't cover this" is 1, unless the reference says the question
   can't be answered, in which case it is 5.
 
-Return ONLY JSON: {"rating": <1-5>, "reason": "<one sentence>"}"""
+Return JSON: {"rating": <1-5>, "reason": "<one sentence>"}"""
+
+
+class CorrectnessVerdict(BaseModel):
+    rating: Literal[1, 2, 3, 4, 5]
+    reason: str
 
 
 async def answer_correctness(judge: Judge, row: dict) -> dict:
@@ -137,19 +144,13 @@ async def answer_correctness(judge: Judge, row: dict) -> dict:
         f"REFERENCE: {row['ground_truth']}\n\n"
         f"CANDIDATE: {row['answer']}"
     )
-    reply = await judge.ask(prompt, CORRECTNESS_SYSTEM)
-    rating = reply.get("rating") if reply else None
-    if isinstance(rating, str) and rating.strip().isdigit():
-        rating = int(rating)
-    if not isinstance(rating, int) or isinstance(rating, bool) or not 1 <= rating <= 5:
-        if reply is not None:
-            judge.failures += 1
-            log.warning("correctness rating out of range: %r", reply)
+    reply = await judge.ask(prompt, CORRECTNESS_SYSTEM, CorrectnessVerdict)
+    if reply is None:
         return {"correctness": None, "correctness_rating": None, "correctness_reason": None}
     return {
-        "correctness": (rating - 1) / 4,
-        "correctness_rating": rating,
-        "correctness_reason": str(reply.get("reason", "")),
+        "correctness": (reply.rating - 1) / 4,
+        "correctness_rating": reply.rating,
+        "correctness_reason": reply.reason,
     }
 
 
@@ -167,7 +168,13 @@ source PASSAGES that sentence cites.
 
 The PREVIOUS sentence is there only to resolve words like "it"; don't judge it.
 
-Return ONLY JSON: {"claim": true or false, "supported_by": [source numbers]}"""
+Return JSON: {"claim": true or false, "supported_by": [source numbers]}"""
+
+
+class SentenceVerdict(BaseModel):
+    claim: bool
+    supported_by: list[int]
+
 
 # Tokens kept free for the judge's reply when checking that a prompt fits.
 JUDGE_REPLY_TOKENS = 256
@@ -192,20 +199,6 @@ def faithfulness_prompt(row: dict, sentence: str, previous: str | None) -> str:
     )
 
 
-def _numbers(value) -> list[int] | None:
-    """A list of source numbers from a judge reply, or None if it isn't one."""
-    if not isinstance(value, list):
-        return None
-    out = []
-    for v in value:
-        if isinstance(v, str) and v.strip().strip("[]").isdigit():
-            v = int(v.strip().strip("[]"))
-        if not isinstance(v, int) or isinstance(v, bool):
-            return None
-        out.append(v)
-    return out
-
-
 async def judge_sentence(judge: Judge, row: dict, sentence: str, previous: str | None) -> dict:
     """One sentence's verdict.
 
@@ -228,21 +221,14 @@ async def judge_sentence(judge: Judge, row: dict, sentence: str, previous: str |
         log.warning("sentence prompt (~%d tokens) exceeds the judge window", needed)
         return out | {"status": "too_long"}
 
-    reply = await judge.ask(prompt, FAITHFULNESS_SYSTEM)
-    claim = reply.get("claim") if reply else None
-    if isinstance(claim, str) and claim.strip().lower() in ("true", "false"):
-        claim = claim.strip().lower() == "true"
-    supported_by = _numbers(reply.get("supported_by", [])) if reply else None
-    if not isinstance(claim, bool) or supported_by is None:
-        if reply is not None:
-            judge.failures += 1
-            log.warning("faithfulness reply unusable: %r", reply)
+    reply = await judge.ask(prompt, FAITHFULNESS_SYSTEM, SentenceVerdict)
+    if reply is None:
         return out | {"status": "failed"}
-    if not claim:
+    if not reply.claim:
         return out | {"claim": False}
     # Only sources the sentence actually cites (and that exist) can support it,
     # so an uncited claim is unsupported whatever the judge says.
-    supported_by = sorted({n for n in supported_by if n in cites and n in valid})
+    supported_by = sorted({n for n in reply.supported_by if n in cites and n in valid})
     return out | {"claim": True, "supported": bool(supported_by), "supported_by": supported_by}
 
 
@@ -348,7 +334,10 @@ async def judge_run(
             log.info("judging %s", row["id"])
             return await judge_question(judge, row)
 
-    questions = await asyncio.gather(*(one(r) for r in rows))
+    try:
+        questions = await asyncio.gather(*(one(r) for r in rows))
+    finally:
+        await judge.llm.aclose()
     result = {
         "run_id": run_id,
         "run": manifest,
@@ -376,9 +365,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--run", required=True, metavar="RUN_ID", help="a directory in evals/runs/")
     ap.add_argument(
         "--judge",
-        default=f"ollama/{settings.ollama_model}",
+        default=judge_spec(),
         help="provider/model, e.g. ollama/qwen2.5:7b, anthropic/claude-haiku-5-5 "
-        "or claude-code/claude-haiku-5-5",
+        "or claude-code/claude-haiku-5-5 (default: JUDGE_MODEL, else the local Ollama model)",
     )
     ap.add_argument("--runs-dir", type=Path, default=RUNS_DIR)
     ap.add_argument("--results-dir", type=Path, default=RESULTS_DIR)

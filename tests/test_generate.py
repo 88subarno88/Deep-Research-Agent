@@ -59,6 +59,9 @@ class StubOrchestrator:
     async def setup(self):
         pass
 
+    async def aclose(self):
+        pass
+
     async def run(self, question):
         self.asked.append(question)
         await asyncio.sleep(0)  # a real agent awaits its servers, so it can be cancelled
@@ -134,7 +137,9 @@ async def test_manifest_describes_the_run(tmp_path, dataset, monkeypatch):
     assert manifest["git"] == {"commit": CLEAN["commit"], "dirty": False, "allow_dirty": False}
     assert manifest["dataset"]["sha256"] == dataset_sha256(dataset)
     assert manifest["dataset"]["questions"] == 2 and manifest["outputs"] == 2
-    assert manifest["agent_model"] == settings.ollama_model
+    assert manifest["models"] == {
+        role: f"ollama/{settings.ollama_model}" for role in ("planner", "grader", "synth")
+    }
     assert manifest["settings"]["chunk_size_tokens"] == settings.chunk_size_tokens
     assert manifest["corpus"] == {"version": None, "chunks_at_start": 0, "chunks_at_end": 0}
     # Secrets never reach the file.
@@ -220,6 +225,13 @@ async def test_resume_refuses_a_run_from_another_commit(tmp_path, dataset):
         await _generate(
             tmp_path, dataset, resume=run_dir.name, git={"commit": "fff0000", "dirty": False}
         )
+
+
+async def test_resume_refuses_a_run_with_other_models(tmp_path, dataset, monkeypatch):
+    run_dir, _ = await _generate(tmp_path, dataset, limit=1)
+    monkeypatch.setattr(settings, "synth_model", "claude-code/claude-haiku-5-5")
+    with pytest.raises(ValueError, match="used the models"):
+        await _generate(tmp_path, dataset, resume=run_dir.name)
 
 
 def test_git_state_reads_the_real_repo():

@@ -1,0 +1,60 @@
+{
+  "source": "recorded 2026-12-08: Ollama 0.40.19, qwen2.5:7b, POST /api/chat",
+  "url": "{base}/api/chat",
+  "request": {
+    "model": "qwen2.5:7b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a RETRIEVAL GRADER. Given a sub-question and retrieved context passages,\ndecide whether they are sufficient to answer it well.\n\nReturn JSON:\n{\"sufficient\": true | false,\n \"reasoning\": \"<one sentence>\",\n \"rewritten_query\": \"<a better search query if sufficient is false, else an empty string>\"}\n\nBe strict: if the passages are off-topic or thin, mark sufficient=false.\n"
+      },
+      {
+        "role": "user",
+        "content": "Sub-question: What does BM25 add to TF-IDF?\n\nRetrieved context:\n[1] BM25 saturates term frequency with k1 and normalises by document length with b."
+      }
+    ],
+    "stream": false,
+    "options": {
+      "temperature": 0.2,
+      "num_ctx": 12288
+    },
+    "format": {
+      "description": "The grader's reply: are the passages enough, and if not, what to search.",
+      "properties": {
+        "sufficient": {
+          "type": "boolean"
+        },
+        "reasoning": {
+          "type": "string"
+        },
+        "rewritten_query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sufficient",
+        "reasoning",
+        "rewritten_query"
+      ],
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  "response": {
+    "model": "qwen2.5:7b",
+    "created_at": "2026-12-08T10:02:09.882762574Z",
+    "message": {
+      "role": "assistant",
+      "content": "{\n  \"sufficient\": false,\n  \"reasoning\": \"The passage only mentions two aspects of BM25 without explaining how they add to TF-IDF.\",\n  \"rewritten_query\": \"How does BM25 improve upon TF-IDF?\"\n}"
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 3301424793,
+    "load_duration": 748688,
+    "prompt_eval_count": 139,
+    "prompt_eval_cached_count": 5,
+    "prompt_eval_duration": 172874000,
+    "eval_count": 54,
+    "eval_duration": 2309161000
+  }
+}

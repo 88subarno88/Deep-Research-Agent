@@ -37,7 +37,7 @@ def test_a_claude_judge_records_that_it_has_no_temperature():
     assert cc.slug == "claude-code-claude-haiku-5-5"
 
 
-@pytest.mark.parametrize("spec", ["qwen2.5:7b", "openai/gpt", "ollama/", "/m"])
+@pytest.mark.parametrize("spec", ["qwen2.5:7b", "mistral/large", "ollama/", "/m"])
 def test_bad_judge_specs_are_rejected(spec):
     with pytest.raises(ValueError, match="judge must look like"):
         Judge.from_spec(spec)
@@ -248,7 +248,9 @@ async def test_judge_run_writes_a_result_file_without_running_the_agent(tmp_path
         "run1",
         [output("q2", "Second."), output("q1", "First."), output("q3", "", error="Boom")],
     )
-    judge = _judge(by_kind(rating={"rating": 5, "reason": "good"}, claim={"claim": False}))
+    judge = _judge(
+        by_kind(rating={"rating": 5, "reason": "good"}, claim={"claim": False, "supported_by": []})
+    )
 
     path = await judge_run("run1", judge, runs_dir=tmp_path / "runs", results_dir=tmp_path / "res")
 

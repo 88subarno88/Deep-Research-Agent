@@ -12,6 +12,9 @@ exact same pipeline with "dense_only", "hybrid", "rerank" and compare scores.
 knowledge, with no planner, search or memory. It shows how much retrieval
 adds at all.
 
+Each LLM role (planner, grader, synthesizer) has its own model, set in
+settings (src/models/roles.py); `llm` overrides them all with one model.
+
 `mode` is the workers' mode (see worker.py): "live" for normal use, "build"
 while building a frozen corpus, "frozen" for benchmarks on one. `plans` maps a
 question to the plan saved when its corpus was built; such a question skips
@@ -41,6 +44,7 @@ from src.memory.store import MemoryStore
 from src.memory.store import store as default_store
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
+from src.models.roles import RoleModels
 from src.observability import BudgetExceeded, CostTracker, trace
 
 log = logging.getLogger(__name__)
@@ -72,6 +76,7 @@ class Orchestrator:
         *,
         embedder: EmbeddingClient | None = None,
         llm: LLMClient | None = None,
+        models: RoleModels | None = None,
         mode: str = "live",
         plans: Mapping[str, Plan] | None = None,
     ):
@@ -85,7 +90,10 @@ class Orchestrator:
         self.mode = mode
         self.plans = plans
         self.store = store or default_store
-        self.llm = llm or LLMClient(provider=provider)
+        # A model per role (src/models/roles.py); `llm` puts one model in every role.
+        if models is None:
+            models = RoleModels.same(llm) if llm is not None else RoleModels.from_settings(provider)
+        self.models = models
         if self.closed_book:
             # No retrieval: don't load the embedding model at all.
             self.embedder = embedder
@@ -97,6 +105,10 @@ class Orchestrator:
     @property
     def closed_book(self) -> bool:
         return self.strategy == "closed_book"
+
+    async def aclose(self) -> None:
+        """Close the model clients' connections. The store may be shared; close it yourself."""
+        await self.models.aclose()
 
     async def setup(self):
         if self.closed_book:
@@ -117,7 +129,7 @@ class Orchestrator:
                 return RunResult(query, plan, [], report, cost.summary(), self.strategy)
             plan = await self.plan(query, cost)
             worker_results = await self.run_workers(plan, cost)
-            report = await synthesize(query, worker_results, self.llm, cost)
+            report = await synthesize(query, worker_results, self.models.synth, cost)
             return RunResult(query, plan, worker_results, report, cost.summary(), self.strategy)
         except BudgetExceeded as exc:
             return RunResult(
@@ -133,14 +145,14 @@ class Orchestrator:
     async def plan(self, query: str, cost: CostTracker) -> Plan:
         """The saved plan for this question, if there are saved plans; else the planner's."""
         if self.plans is None:
-            return await plan_query(query, self.llm, cost)
+            return await plan_query(query, self.models.planner, cost)
         if query not in self.plans:
             raise KeyError(f"no saved plan for {query!r}")
         return self.plans[query].model_copy(deep=True)
 
     @trace("closed_book")
     async def _answer_closed_book(self, query: str, cost: CostTracker) -> Report:
-        resp = await self.llm.generate(
+        resp = await self.models.synth.generate(
             query,
             system=_CLOSED_BOOK_PROMPT,
             temperature=0.1,
@@ -162,7 +174,7 @@ class Orchestrator:
             self.store,
             self.retriever,
             self.embedder,
-            self.llm,
+            self.models.grader,
             cost,
             self.strategy,
             mode=self.mode,
@@ -225,6 +237,7 @@ async def _demo():
     print("\n=== COST ===")
     print(result.cost)
     await orch.store.close()
+    await orch.aclose()
 
 
 if __name__ == "__main__":

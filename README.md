@@ -354,7 +354,13 @@ deep-research-agent/
 │   ├── observability.py       # cost tracking, timing, per-query budget
 │   │
 │   ├── models/
-│   │   ├── llm.py             # talks to Gemini or Ollama (one interface)
+│   │   ├── llm.py             # LLMClient: one model ("ollama/qwen2.5:7b"), any provider
+│   │   ├── providers/         # one adapter per API: ollama, gemini, anthropic,
+│   │   │                      #   claude_code, openai_compat (shared client + retries)
+│   │   ├── roles.py           # a model per role: planner, grader, synth
+│   │   ├── schema.py          # Pydantic model -> a JSON schema every API accepts
+│   │   ├── tokens.py          # prompt-size estimate
+│   │   ├── pricing.py         # USD per call, from list prices
 │   │   └── embeddings.py      # local sentence-transformers embedder
 │   │
 │   ├── agents/
@@ -425,8 +431,10 @@ deep-research-agent/
   - `dense_only`: vector search only.
   - `hybrid`: vector search + keyword search, fused with Reciprocal Rank Fusion.
   - `rerank`: hybrid, then a cross-encoder re-scores the shortlist.
-- **`src/models/llm.py`** — one wrapper that can talk to either Gemini (cloud) or
-  Ollama (local), so the rest of the code doesn't care which model is used.
+- **`src/models/llm.py`** — one client for every model, local or cloud, so the
+  rest of the code doesn't care which model is used. JSON replies come from
+  each API's structured output, constrained to a Pydantic model's schema, not
+  dug out of free text ([ADR 0004](docs/adr/0004-provider-adapters.md)).
 - **`evals/generate.py`, `evals/judge.py`, `evals/compare.py`** — the measuring
   stick: run the agent once, judge the saved outputs, compare strategies with
   confidence intervals.
@@ -439,7 +447,7 @@ deep-research-agent/
 |------------------|-----------------------------------------------------|
 | Language         | Python 3.11+, `asyncio`                             |
 | LLM (agent)      | `qwen2.5:7b` via **Ollama** (local, free)           |
-| LLM (alternative)| Gemini 2.5 Flash (cloud) — supported via `--provider gemini` |
+| LLM (alternatives)| Gemini, Claude (API or Claude Code), any OpenAI-compatible server; a model per role ([ADR 0004](docs/adr/0004-provider-adapters.md)) |
 | LLM (judge)      | Claude Haiku 5.5 via Claude Code or the `anthropic` SDK; any Ollama model for a free local judge |
 | Embeddings       | `BAAI/bge-small-en-v1.5` (sentence-transformers, local, 384-dim, 512-token window) |
 | Reranker         | `bge-reranker-base` cross-encoder (local)           |
@@ -471,6 +479,18 @@ DATABASE_URL=postgresql://research:research@localhost:5433/research
 # Optional, only if you use --provider gemini:
 GEMINI_API_KEY=your_gemini_key
 ```
+Every model is named `<provider>/<model>`, with the provider one of `ollama`,
+`gemini`, `anthropic`, `claude-code` or `openai` (any OpenAI-compatible
+server). Each role can use its own model, so a small local model can plan and
+grade while a stronger one writes:
+```
+PLANNER_MODEL=ollama/qwen2.5:7b
+GRADER_MODEL=ollama/qwen2.5:7b
+SYNTH_MODEL=claude-code/claude-haiku-5-5   # writes the report
+JUDGE_MODEL=claude-code/claude-haiku-5-5   # default judge for evals.judge
+```
+A role left empty uses `--provider` (else `PRIMARY_PROVIDER`) and that
+provider's default model. Each run's manifest records the model of every role.
 
 **3. Start the database** (Postgres + pgvector, one command):
 ```bash
