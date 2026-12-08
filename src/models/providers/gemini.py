@@ -54,7 +54,9 @@ class GeminiProvider(HTTPProvider):
         return LLMResponse(
             text=text,
             input_tokens=usage.get("promptTokenCount", 0),
-            output_tokens=usage.get("candidatesTokenCount", 0),
+            # Gemini 2.5 thinks by default; thinking is billed as output but
+            # reported apart from the reply.
+            output_tokens=usage.get("candidatesTokenCount", 0) + usage.get("thoughtsTokenCount", 0),
             model=self.model,
             provider=self.name,
         )
