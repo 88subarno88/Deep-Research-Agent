@@ -29,6 +29,7 @@ CLOUD_PRICES: dict[str, tuple[float, float]] = {
     # judge prompts are far below that.
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-opus-5-5": (4.00, 20.00),
 }
 
 _warned: set[str] = set()

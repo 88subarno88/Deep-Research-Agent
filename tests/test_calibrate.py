@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from evals import calibrate
@@ -82,9 +84,9 @@ def test_agreement_statistics():
     assert a.exact == pytest.approx(2 / 3) and a.within_one == 1.0
     assert a.rating_bias == pytest.approx(-1 / 3)
     assert a.correctness_rho == pytest.approx(1.0)
-    # Per-answer faithfulness: judge (0.5, 1/3, 1.0), hand (1.0, 1/3, 0.5).
+    # Per-answer faithfulness: judge (0.5, 1/3, 1.0), reference (1.0, 1/3, 0.5).
     assert a.faithfulness_judge == pytest.approx((0.5 + 1 / 3 + 1.0) / 3)
-    assert a.faithfulness_human == pytest.approx((1.0 + 1 / 3 + 0.5) / 3)
+    assert a.faithfulness_reference == pytest.approx((1.0 + 1 / 3 + 0.5) / 3)
     assert set(a.ci) == {"sentence_kappa", "support_kappa", "correctness_rho"}
     text = calibrate.report([a])
     assert "| j | 3 |" in text and "$1.50" in text and "1 unjudged" in text
@@ -142,3 +144,37 @@ def test_the_benchmark_judge_covers_the_committed_sample():
     assert all(r["correctness"] in (1, 2, 3, 4, 5) for r in records)
     assert all(s["label"] is not None for r in records for s in r["sentences"])
     assert 0 < sum(r["cost"]["cost_usd"] for r in records) < 1
+
+
+def test_a_reference_with_gaps_only_compares_what_both_labelled():
+    reference = [_record("q1", None, ["supported", None]), _record("q2", 3, ["not_claim"])]
+    judged = [_record("q1", 4, ["supported", "unsupported"]), _record("q2", 3, ["not_claim"])]
+    a = calibrate.agreement("j", calibrate.align(reference, judged), cost_usd=None)
+    assert sum(a.confusion.values()) == 2  # the reference's unjudged sentence is left out
+    assert a.exact == 1.0  # q1 has no reference rating
+
+
+def test_report_against_a_model_reference(tmp_path, monkeypatch, capsys):
+    sample = [{"run_id": "r", "id": "q1"}]
+    judges = tmp_path / "judges"
+    judges.mkdir()
+    for slug, spec, labels in [
+        ("opus", "claude-code/claude-opus-5-5", ["supported", "not_claim"]),
+        ("qwen", "ollama/qwen2.5:7b", ["supported", "supported"]),
+    ]:
+        record = _record("q1", 4, labels) | {"judge": spec, "cost": {"cost_usd": 0.5}}
+        (judges / f"{slug}.jsonl").write_text(json.dumps(record) + "\n")
+    sample_path = tmp_path / "sample.jsonl"
+    sample_path.write_text(json.dumps(sample[0]) + "\n")
+    monkeypatch.setattr(calibrate, "SAMPLE_PATH", sample_path)
+    monkeypatch.setattr(calibrate, "JUDGES_DIR", judges)
+    monkeypatch.setattr(calibrate, "benchmark_verdicts", lambda s: [])
+
+    calibrate.main(["report", "--reference", "claude-code/claude-opus-5-5"])
+    out = capsys.readouterr().out
+    assert "A model, not people" in out
+    assert "| ollama/qwen2.5:7b | 1 |" in out
+    assert "| claude-code/claude-opus-5-5 |" not in out  # not compared with itself
+
+    with pytest.raises(SystemExit, match="no verdicts from mistral/large"):
+        calibrate.main(["report", "--reference", "mistral/large"])

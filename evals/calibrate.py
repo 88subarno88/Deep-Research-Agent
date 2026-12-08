@@ -1,13 +1,16 @@
 """
-How far to trust a judge: its verdicts against hand labels.
+How far to trust a judge: its verdicts against reference labels.
 
     python -m evals.calibrate judge --judge claude-code/claude-sonnet-5-5
-    python -m evals.calibrate report
+    python -m evals.calibrate report                       # hand labels
+    python -m evals.calibrate report --reference claude-code/claude-opus-5-5
 
-`judge` has a judge model re-judge the labelled sample (evals/labelling.py)
-and saves its verdicts, without passage text, to
-evals/labels/judges/<judge>.jsonl; it resumes where it stopped. `report`
-compares every judge with the hand labels (evals/labels/human_v1.jsonl). The
+`judge` has a judge model re-judge the sample (evals/labelling.py) and saves
+its verdicts, without passage text, to evals/labels/judges/<judge>.jsonl; it
+resumes where it stopped. `report` compares every other judge with the
+reference labels: the hand labels (evals/labels/human_v1.jsonl) by default,
+or one judge's verdicts with --reference. A model as the reference measures
+agreement between models, not correctness, and is reported as such. The
 benchmark v1 judge is always included, from the committed results, so its
 agreement describes the published numbers.
 
@@ -175,21 +178,22 @@ class Answer:
     """One answer labelled by hand and by the judge, sentences aligned."""
 
     key: str
-    human_rating: int
+    reference_rating: int | None
     judge_rating: int | None
-    sentences: list[tuple[str, str | None, bool]]  # (human, judge, cites a passage)
+    # (reference, judge, cites a passage); a label is None where it is missing
+    sentences: list[tuple[str | None, str | None, bool]]
 
 
-def align(human: list[dict], judged: list[dict]) -> list[Answer]:
-    """Pair each hand-labelled answer with the judge's verdict on it."""
+def align(reference: list[dict], judged: list[dict]) -> list[Answer]:
+    """Pair each reference-labelled answer with the judge's verdict on it."""
     by_key = {key(j): j for j in judged}
     answers = []
-    for h in human:
+    for h in reference:
         j = by_key.get(key(h))
         if j is None:
             continue
         if [s["sentence"] for s in h["sentences"]] != [s["sentence"] for s in j["sentences"]]:
-            raise ValueError(f"{key(h)}: the judge saw other sentences than the labeller")
+            raise ValueError(f"{key(h)}: the judge saw other sentences than the reference")
         sentences = [
             (hs["label"], js["label"], bool(hs["cites"]))
             for hs, js in zip(h["sentences"], j["sentences"], strict=True)
@@ -215,18 +219,30 @@ class Agreement:
     correctness_rho: float | None
     exact: float | None
     within_one: float | None
-    rating_bias: float | None  # judge minus human, mean
+    rating_bias: float | None  # judge minus reference, mean
     faithfulness_judge: float | None
-    faithfulness_human: float | None
+    faithfulness_reference: float | None
     cost_usd: float | None
     confusion: dict[tuple[str, str], int] = field(default_factory=dict)
     ci: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
-def _statistics(answers: list[Answer]) -> dict[str, float | None]:
-    judged = [(h, j, c) for a in answers for h, j, c in a.sentences if j is not None]
+def _pairs(answers: list[Answer]):
+    """(sentences both labelled, cited claims both call claims, both ratings)."""
+    judged = [
+        (h, j, c) for a in answers for h, j, c in a.sentences if h is not None and j is not None
+    ]
     support = [(h, j) for h, j, c in judged if c and h != "not_claim" and j != "not_claim"]
-    rated = [(a.human_rating, a.judge_rating) for a in answers if a.judge_rating is not None]
+    rated = [
+        (a.reference_rating, a.judge_rating)
+        for a in answers
+        if a.reference_rating is not None and a.judge_rating is not None
+    ]
+    return judged, support, rated
+
+
+def _statistics(answers: list[Answer]) -> dict[str, float | None]:
+    judged, support, rated = _pairs(answers)
     return {
         "sentence_kappa": cohen_kappa([(h, j) for h, j, _ in judged]),
         "support_kappa": cohen_kappa(support),
@@ -251,9 +267,7 @@ def bootstrap(answers: list[Answer], resamples: int = RESAMPLES, seed: int = SEE
 
 def agreement(judge: str, answers: list[Answer], cost_usd: float | None) -> Agreement:
     stats = _statistics(answers)
-    judged = [(h, j, c) for a in answers for h, j, c in a.sentences if j is not None]
-    support = [(h, j) for h, j, c in judged if c and h != "not_claim" and j != "not_claim"]
-    rated = [(a.human_rating, a.judge_rating) for a in answers if a.judge_rating is not None]
+    judged, support, rated = _pairs(answers)
     per_answer = [
         (faithfulness([j for _, j, _ in a.sentences]), faithfulness([h for h, _, _ in a.sentences]))
         for a in answers
@@ -272,7 +286,7 @@ def agreement(judge: str, answers: list[Answer], cost_usd: float | None) -> Agre
         within_one=mean(abs(h - j) <= 1 for h, j in rated) if rated else None,
         rating_bias=mean(j - h for h, j in rated) if rated else None,
         faithfulness_judge=mean(j for j, _ in both) if both else None,
-        faithfulness_human=mean(h for _, h in both) if both else None,
+        faithfulness_reference=mean(h for _, h in both) if both else None,
         cost_usd=cost_usd,
         confusion=Counter((h, j) for h, j, _ in judged),
         ci=bootstrap(answers),
@@ -297,20 +311,20 @@ def _with_ci(a: Agreement, name: str) -> str:
 def report(agreements: list[Agreement]) -> str:
     head = (
         "| Judge | Answers | Sentence κ | Support κ (n) | Correctness ρ | Exact / ±1 "
-        "| Rating bias | Faithfulness judge / human | Cost (50 answers) |\n"
+        "| Rating bias | Faithfulness judge / reference | Cost (50 answers) |\n"
         "|---|---|---|---|---|---|---|---|---|\n"
     )
     rows = "".join(
         f"| {a.judge} | {a.answers} | {_with_ci(a, 'sentence_kappa')} "
         f"| {_with_ci(a, 'support_kappa')} ({a.support_n}) | {_with_ci(a, 'correctness_rho')} "
         f"| {_num(a.exact)} / {_num(a.within_one)} | {_num(a.rating_bias, 2)} "
-        f"| {_num(a.faithfulness_judge)} / {_num(a.faithfulness_human)} "
+        f"| {_num(a.faithfulness_judge)} / {_num(a.faithfulness_reference)} "
         f"| {'–' if a.cost_usd is None else f'${a.cost_usd:.2f}'} |\n"
         for a in agreements
     )
     out = head + rows
     for a in agreements:
-        out += f"\n**{a.judge}**: sentences, hand label (rows) by judge verdict (columns)"
+        out += f"\n**{a.judge}**: sentences, reference label (rows) by judge verdict (columns)"
         out += f"; {a.unjudged} unjudged\n\n| | " + " | ".join(SENTENCE_LABELS) + " |\n"
         out += "|---|" + "---|" * len(SENTENCE_LABELS) + "\n"
         for h in SENTENCE_LABELS:
@@ -319,20 +333,20 @@ def report(agreements: list[Agreement]) -> str:
     return out
 
 
-def judged_sets(sample: list[dict], judges_dir: Path = JUDGES_DIR) -> dict[str, list[dict]]:
+def judged_sets(sample: list[dict], judges_dir: Path | None = None) -> dict[str, list[dict]]:
     """Every judge's verdicts on the sample: benchmark v1's, then each re-judging."""
     sets = {BENCHMARK_LABEL: benchmark_verdicts(sample)}
-    for path in sorted(judges_dir.glob("*.jsonl")):
+    for path in sorted((judges_dir or JUDGES_DIR).glob("*.jsonl")):
         records = read_jsonl(path)
         if records:
             sets[records[0]["judge"]] = records
     return sets
 
 
-def calibrate(human: list[dict], sets: dict[str, list[dict]]) -> list[Agreement]:
+def calibrate(reference: list[dict], sets: dict[str, list[dict]]) -> list[Agreement]:
     out = []
     for name, records in sets.items():
-        answers = align(human, records)
+        answers = align(reference, records)
         costs = [r["cost"]["cost_usd"] for r in records if r.get("cost")]
         out.append(agreement(name, answers, sum(costs) if costs else None))
     return out
@@ -343,7 +357,12 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="command", required=True)
     j = sub.add_parser("judge", help="re-judge the labelled sample with one judge")
     j.add_argument("--judge", required=True, help="provider/model")
-    sub.add_parser("report", help="agreement of every judge with the hand labels")
+    r = sub.add_parser("report", help="agreement of every judge with the reference labels")
+    r.add_argument(
+        "--reference",
+        metavar="PROVIDER/MODEL",
+        help="use this judge's verdicts as the reference instead of the hand labels",
+    )
     args = ap.parse_args(argv)
     configure_logging()
     sample = read_jsonl(SAMPLE_PATH)
@@ -359,11 +378,27 @@ def main(argv: list[str] | None = None) -> None:
         print(f"{len(read_jsonl(out))} of {len(sample)} answers judged -> {out}")
         print(f"failures this time: {judge.failures}")
     else:
-        human = read_jsonl(LABELS_PATH)
-        if not human:
-            sys.exit(f"error: no hand labels at {LABELS_PATH}; label with `make label`")
-        print(f"{len(human)} of {len(sample)} answers labelled by hand\n")
-        print(report(calibrate(human, judged_sets(sample))))
+        sets = judged_sets(sample)
+        if args.reference:
+            reference = sets.pop(args.reference, None)
+            if not reference:
+                sys.exit(
+                    f"error: no verdicts from {args.reference}; run "
+                    f"python -m evals.calibrate judge --judge {args.reference}"
+                )
+            print(
+                f"Reference: {args.reference} on {len(reference)} of {len(sample)} answers. "
+                "A model, not people: this is agreement between models.\n"
+            )
+        else:
+            reference = read_jsonl(LABELS_PATH)
+            if not reference:
+                sys.exit(
+                    f"error: no hand labels at {LABELS_PATH}; label with `make label`, "
+                    "or pass --reference PROVIDER/MODEL"
+                )
+            print(f"Reference: hand labels on {len(reference)} of {len(sample)} answers\n")
+        print(report(calibrate(reference, sets)))
 
 
 if __name__ == "__main__":
