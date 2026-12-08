@@ -1,0 +1,163 @@
+"""Retrieval-only eval: the pool, the relevance labels."""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from evals import retrieval_eval as rv
+from evals.judge import Judge
+from evals.labelling import read_jsonl
+from src.memory.retrieval import RetrievalResult, Retrieved
+from tests.fakes import FakeLLM
+
+PLANS = [
+    {
+        "id": "q1",
+        "question": "What is RRF?",
+        "subquestions": [
+            {"id": "sq1", "question": "Define RRF", "depends_on": []},
+            {"id": "sq2", "question": "Who proposed RRF", "depends_on": ["sq1"]},
+        ],
+    },
+    {"id": "q2", "question": "What is BM25?", "subquestions": [
+        {"id": "sq1", "question": "Define BM25", "depends_on": []}]},
+]  # fmt: skip
+
+
+def test_every_subquestion_becomes_an_item():
+    items = rv.subquestions(PLANS)
+    assert [i["key"] for i in items] == ["q1/sq1", "q1/sq2", "q2/sq1"]
+    assert items[1] == {
+        "key": "q1/sq2",
+        "qid": "q1",
+        "question": "What is RRF?",
+        "subquestion": "Who proposed RRF",
+    }
+
+
+class FakeRetriever:
+    """Each strategy returns its own fixed ids."""
+
+    ids = {"dense_only": [1, 2, 3], "hybrid": [2, 4], "rerank": [5, 1]}
+
+    def __init__(self):
+        self.calls = []
+
+    async def retrieve(self, query, strategy):
+        self.calls.append((query, strategy))
+        chunks = [Retrieved(i, "text", "https://x.example", "t", 1 / (n + 1))
+                  for n, i in enumerate(self.ids[strategy])]  # fmt: skip
+        return RetrievalResult(chunks=chunks, strategy=strategy)
+
+
+async def test_pool_keeps_ids_and_scores_and_resumes(tmp_path):
+    out = tmp_path / "rankings.jsonl"
+    items = rv.subquestions(PLANS)
+    retriever = FakeRetriever()
+    await rv.pool(retriever, items[:1], out)
+    await rv.pool(retriever, items, out)
+    rows = read_jsonl(out)
+    assert [r["key"] for r in rows] == ["q1/sq1", "q1/sq2", "q2/sq1"]
+    assert len(retriever.calls) == 3 * len(rv.STRATEGIES)  # q1/sq1 not ranked twice
+    assert rows[0]["rankings"]["hybrid"] == [[2, 1.0], [4, 0.5]]
+    assert "text" not in out.read_text()  # no chunk text is saved
+    # The union, in first-seen order: dense, then hybrid's new ones, then rerank's.
+    assert rv.pooled_ids(rows[0]) == [1, 2, 3, 4, 5]
+
+
+def test_the_shuffle_depends_only_on_the_subquestion():
+    ids = list(range(1, 21))
+    a = rv.shuffled("q1/sq1", ids)
+    assert a == rv.shuffled("q1/sq1", list(reversed(ids)))  # not on the pool's order
+    assert sorted(a) == ids and a != ids
+    assert a != rv.shuffled("q1/sq2", ids)
+
+
+def _row(key="q1/sq1", ids=(10, 20, 30)):
+    ids = list(ids)
+    return {"key": key, "qid": key.split("/")[0], "question": "Q?", "subquestion": "SQ?",
+            "rankings": {s: [[i, 0.5] for i in ids] for s in rv.STRATEGIES}}  # fmt: skip
+
+
+def _chunks(ids):
+    return {i: {"content": f"content of {i}", "title": None} for i in ids}
+
+
+def _grade_by_content(prompt: str) -> dict:
+    """Grade 2 for chunk 20, 1 for 30, 0 otherwise, wherever they were shuffled to."""
+    passages = re.findall(r"\[(\d+)\] Untitled\ncontent of (\d+)", prompt)
+    want = {"20": 2, "30": 1}
+    return {"grades": [{"n": int(n), "grade": want.get(cid, 0)} for n, cid in passages]}
+
+
+async def test_grades_map_back_to_chunk_ids_through_the_shuffle():
+    judge = Judge("ollama", "fake", FakeLLM(_grade_by_content))
+    grades = await rv.grade_pool(judge, _row(), _chunks([10, 20, 30]))
+    assert grades == {10: 0, 20: 2, 30: 1}
+    call = judge.llm.calls[0]
+    assert call["system"] == rv.GRADER_SYSTEM
+    assert "SUB-QUESTION: SQ?" in call["prompt"]
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [[1, 2], [1, 2, 2], [1, 2, 3, 4], [0, 1, 2]],
+    ids=["skipped", "twice", "invented", "zero-based"],
+)
+async def test_incomplete_grades_are_rejected(numbers):
+    reply = {"grades": [{"n": n, "grade": 1} for n in numbers]}
+    judge = Judge("ollama", "fake", FakeLLM(reply))
+    with pytest.raises(rv.IncompleteGrades):
+        await rv.grade_pool(judge, _row(), _chunks([10, 20, 30]))
+
+
+def test_the_check_sample_is_a_fixed_fifth():
+    rows = [_row(f"q{i}/sq1") for i in range(254)]
+    sample = rv.check_sample(rows)
+    assert len(sample) == 51
+    assert sample == rv.check_sample(list(reversed(rows)))  # not on the file's order
+    assert [r["key"] for r in sample] == sorted(r["key"] for r in sample)
+    assert sample == rv.check_sample(rows)
+
+
+def test_label_files_are_named_by_judge():
+    judge = Judge("claude-code", "claude-haiku-5-5", FakeLLM({}))
+    assert rv.labels_path(judge).name == "qrels_v1__claude-code-claude-haiku-5-5.jsonl"
+    assert rv.labels_path(judge, check=True).name.endswith("__check.jsonl")
+
+
+async def test_labelling_resumes_retries_failures_and_keeps_no_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(rv, "git_state", lambda: {"commit": "c0ffee", "dirty": False})
+
+    async def fetch(store, ids):
+        return _chunks(ids)
+
+    monkeypatch.setattr(rv, "fetch_chunks", fetch)
+    rows = [_row("q1/sq1"), _row("q1/sq2"), _row("q2/sq1")]
+    out = tmp_path / "qrels.jsonl"
+
+    def flaky(prompt):  # the second sub-question gets an incomplete reply once
+        if "q1/sq2-bad" in prompt:
+            return {"grades": [{"n": 1, "grade": 0}]}
+        return _grade_by_content(prompt)
+
+    rows[1]["subquestion"] = "q1/sq2-bad"
+    judge = Judge("ollama", "fake", FakeLLM(flaky))
+    assert await rv.label(judge, rows, store=None, out=out) == (2, 1)
+    assert sorted(r["key"] for r in read_jsonl(out)) == ["q1/sq1", "q2/sq1"]
+
+    rows[1]["subquestion"] = "SQ?"
+    judge = Judge("ollama", "fake", FakeLLM(_grade_by_content))
+    assert await rv.label(judge, rows, store=None, out=out) == (1, 0)
+    assert len(judge.llm.calls) == 1  # only the one that failed
+
+    records = {r["key"]: r for r in read_jsonl(out)}
+    assert records["q1/sq2"]["grades"] == {"10": 0, "20": 2, "30": 1}
+    assert records["q1/sq2"]["judge"] == "ollama/fake"
+    assert records["q1/sq2"]["commit"] == "c0ffee"
+    assert records["q1/sq2"]["cost"]["llm_calls"] == 1
+    assert "content of" not in out.read_text()
+    assert all(json.loads(line) for line in out.read_text().splitlines())
