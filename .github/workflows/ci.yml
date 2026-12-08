@@ -89,3 +89,9 @@ jobs:
 
       - name: Integration tests
         run: make test-integration RUN="uv run --no-sync"
+
+      # Dense and hybrid search on a mini corpus (10 questions' pools, no
+      # readable text: see evals/retrieval_gate.py) must keep their recorded
+      # recall@5, MRR and nDCG@5.
+      - name: Retrieval regression gate
+        run: make retrieval-gate RUN="uv run --no-sync"

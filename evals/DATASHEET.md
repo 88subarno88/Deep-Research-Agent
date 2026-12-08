@@ -99,3 +99,44 @@ answers with an unsupported claim" form that the eval now reports.
 - question and reference are non-empty;
 - every URL parses;
 - unanswerable rows require no sources and say "Unanswerable".
+
+## Retrieval relevance labels (corpus v1)
+
+`evals/labels/retrieval/` holds relevance labels for scoring retrieval alone,
+before any answer is written (`python -m evals.retrieval_eval`). They label
+chunks of frozen corpus v1, not this file's questions directly.
+
+- **Pool.** Every sub-question of the saved plans (`corpus/plans_v1.jsonl`, 254
+  sub-questions of 78 questions) was searched with `dense_only`, `hybrid` and
+  `rerank`, exactly as a benchmark run searches, and each strategy's top 10
+  was kept (TREC-style pooling). That gives 3,812 distinct chunks, 15 per
+  sub-question on average. `rankings_v1.jsonl` holds ids and scores only; its
+  manifest records the corpus fingerprint, settings and commit.
+- **Labels are a model's, not people's.** Claude Haiku 5.5 graded every pooled
+  chunk against its sub-question: 2 answers it or states a key fact, 1 on topic
+  and partly useful, 0 not useful. Each sub-question's chunks were shown in one
+  prompt, in an order shuffled by a fixed seed, so position says nothing about
+  the strategy. Grades: 51% 2, 32% 1, 17% 0. Cost: $0.69 at list price.
+- **Second-model check, not human review.** Claude Sonnet 5.5 graded a fixed
+  random 20% (51 sub-questions, 748 chunks) independently. The two agree on
+  80% of grades (Cohen's κ 0.67 on 0/1/2, 0.76 on "graded 2 or not"). Most
+  disagreements are one step: Haiku says 1 where Sonnet says 0 (48 chunks) or
+  2 (42), or 2 where Sonnet says 1 (46); they never disagree by two steps on a
+  chunk Haiku grades 2. Scored with either model's labels, the strategies rank
+  the same way (nDCG@5 on the 51: rerank 0.85 / 0.81, dense 0.76 / 0.74,
+  hybrid 0.72 / 0.72). The models are one family and may share blind spots; no
+  chunks were labelled by hand. Cost of the check: $2.39.
+
+Caveats:
+
+- **Rich pools.** The corpus was built by running the agent on these same
+  questions, so most pools hold several answering chunks. 18 sub-questions
+  (7%) have none graded 2 and are left out of recall and MRR.
+- **Near-duplicate chunks.** Some pages appear more than once in the corpus
+  (mirrors, reposts), so a pool can hold the same passage twice, both graded 2.
+- **Relevant means graded 2.** Counting 1 would make 83% of the pool relevant.
+  Recall@5 is capped at min(relevant in the pool, 5), as in BEIR.
+- **Only what the strategies found is judged.** A chunk none of them ranks in
+  its top 10 is unlabelled. This matters little for comparing these three
+  strategies, but a new strategy should be pooled and labelled before its
+  scores are trusted.

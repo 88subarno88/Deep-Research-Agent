@@ -27,11 +27,15 @@ labels yet.
   **0.45** (closed book) to **0.67** (+0.22, 95% CI [+0.13, +0.31]), and
   **71–72%** of the answers' factual sentences are supported by the passages
   they cite.
-- **How the chunks are ranked barely matters.** `dense_only`, `hybrid` and
-  `rerank` are within 0.02 of each other on correctness and faithfulness, and
-  every difference's confidence interval includes zero. Hybrid search, the
-  previous version of this README's headline win, doesn't beat plain vector
-  search here.
+- **Reranking finds better chunks, but the answers don't show it.** Scored on
+  retrieval alone ([details](#retrieval-alone)), `rerank` puts a chunk that
+  answers the sub-question in the top 5 clearly more often: recall@5 **0.75**
+  against 0.65 for `dense_only` (+0.10, 95% CI [+0.05, +0.15]) and 0.61 for
+  `hybrid`. Yet the three are within 0.02 of each other on answer correctness
+  and faithfulness, and every difference's confidence interval includes zero.
+  The 7B writer, not retrieval, is the bottleneck. Hybrid search, the previous
+  version of this README's headline win, doesn't beat plain vector search on
+  either.
 - **Reranking may buy citation recall, and costs 46% more time.** `rerank`
   cites a required source about twice as often as `hybrid` (0.14 against 0.07,
   difference CI [−0.00, +0.15], not significant after correction), and adds
@@ -114,11 +118,12 @@ Run to run: each run's own mean, run by run.
   questions (0.21 → 0.53–0.63). Closed-book answers cite nothing, so their
   faithfulness is 0 by definition: the gain there shows the answers became
   checkable, not only that they became right.
-- **Ranking strategies are a tie.** Run to run, one strategy's correctness moves
-  by up to 0.06, more than the gaps between strategies. On this corpus and this
-  writer, better ranking of the top 5 chunks doesn't change the answer. The
-  writer, a 7B model, is the likely bottleneck: the same passages could support
-  a better answer.
+- **Ranking strategies are a tie on answers.** Run to run, one strategy's
+  correctness moves by up to 0.06, more than the gaps between strategies. On
+  this corpus and this writer, better ranking of the top 5 chunks doesn't
+  change the answer, although `rerank` does rank them better
+  ([retrieval alone](#retrieval-alone)). The writer, a 7B model, is the
+  bottleneck: the same passages could support a better answer.
 - **Required sources are rarely cited, and mostly because they aren't
   retrieved.** 46 of the 51 required sources' sites are in the corpus (arXiv
   has 465 documents in it). But a required site is among the sources the
@@ -132,6 +137,48 @@ Run to run: each run's own mean, run by run.
 - **Latency.** Retrieval strategies take about 49 s per answer, against 13 s
   closed book; `rerank` takes 71 s because the cross-encoder runs on the CPU (on
   the GPU it doesn't fit next to the model).
+
+### Retrieval alone
+
+Retrieval was also scored before any answer is written, so "retrieval got
+better" can be told apart from "writing got better". Every sub-question of the
+saved plans (254) was searched with each strategy; each one's top 10 was
+pooled, and Claude Haiku 5.5 graded the 3,812 pooled chunks 0–2 against the
+sub-question (labels by a model, not people; see the
+[datasheet](evals/DATASHEET.md#retrieval-relevance-labels-corpus-v1)). A chunk
+counts as relevant if graded 2, "answers it or states a key fact".
+
+| Strategy | Recall@5 | MRR | nDCG@5 |
+|---|---|---|---|
+| `dense_only` | 0.65 [0.60, 0.69] | 0.78 [0.73, 0.83] | 0.74 [0.70, 0.78] |
+| `hybrid` | 0.61 [0.57, 0.65] | 0.78 [0.73, 0.82] | 0.72 [0.69, 0.74] |
+| `rerank` | **0.75** [0.71, 0.78] | **0.89** [0.85, 0.93] | **0.83** [0.80, 0.85] |
+
+Means over the 74 questions with a relevant chunk in their pool, 95% bootstrap
+intervals over questions. Recall@5 is capped at min(relevant chunks, 5), as in
+BEIR; MRR looks at the top 10; nDCG@5 uses the 0–2 grades.
+
+- **Reranking is the one clear win.** It beats both other strategies on all
+  three metrics (paired bootstrap, p = 0.009 after Holm correction over nine
+  tests, the smallest 1,000 resamples can show), and by most on the 12
+  multi-hop questions (nDCG@5 0.85 against 0.62 for `dense_only`).
+- **Hybrid isn't better than dense.** It is slightly lower on every metric
+  (recall@5 −0.03, CI [−0.07, +0.00]), though no difference is significant.
+  Adding full-text search's chunks through RRF doesn't help on this corpus.
+- **The labels hold up against a second model.** Claude Sonnet 5.5 graded a
+  random 20% of the sub-questions independently: 80% of grades match (κ 0.76
+  on relevant or not), and under its labels the strategies rank the same way.
+- **The memory threshold was checked, not guessed.** Live mode skips the web
+  when 5 chunks in memory reach a dense similarity of 0.78. Against these
+  labels, 0.78 is the score that best separates answering chunks from the rest
+  (Youden's J), so it stays. But dense similarity separates them weakly
+  (AUC 0.64): when the rule fires, about 65% of the top 5 answer the
+  sub-question.
+
+`python -m evals.retrieval_eval report` recomputes the table from the saved
+rankings and labels in seconds ([evals/labels/retrieval/](evals/labels/retrieval/)).
+CI runs a regression gate on a mini corpus of 10 questions' pools: dense and
+hybrid search must keep their recorded scores (`make retrieval-gate`).
 
 ### How far to trust the judge
 
@@ -208,6 +255,10 @@ claude-code/claude-opus-5-5` (the verdicts are in
   correctness ρ 0.81; [details](#how-far-to-trust-the-judge)), but not yet
   against human labels; every strategy has the same judge, so the comparisons
   are fair.
+- **Retrieval labels:** each strategy's top 10 chunks for every sub-question,
+  pooled (TREC-style) and graded 0–2 by Claude Haiku 5.5 in shuffled order;
+  Claude Sonnet 5.5 re-graded 20% independently (κ 0.76). Scored with recall@5
+  (capped), MRR and nDCG@5 ([retrieval alone](#retrieval-alone)).
 - **Statistics:** each question's score is its mean over the three runs. The
   95% CIs come from 1,000 bootstrap resamples of the questions; paired
   differences are tested with a paired bootstrap and a Wilcoxon signed-rank
@@ -693,6 +744,10 @@ through a Claude Code subscription; judging all 936 answers took about
   citation). All three Claude models are one family and may share blind spots;
   human labels would settle it. Comparisons between strategies are fair (same
   judge).
+- **Retrieval relevance is a model's judgment too.** Haiku graded the pooled
+  chunks and Sonnet agrees with it (κ 0.76); no chunk was graded by a person.
+  Only chunks some strategy ranked in its top 10 are graded, so a new strategy
+  needs pooling and labelling before its retrieval scores mean anything.
 - **78 questions** give confidence intervals about ±0.06 wide on correctness,
   and much wider for one question type (10 unanswerable, 12 multi-hop). Small
   differences can't be detected.

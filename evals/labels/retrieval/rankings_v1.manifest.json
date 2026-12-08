@@ -1,0 +1,19 @@
+{
+  "corpus": "v1",
+  "chunk_fingerprint": "62450d5f0aa5f34f9d1e7d0995e9a7c9",
+  "plans": "plans_v1.jsonl",
+  "subquestions": 254,
+  "depth": 10,
+  "strategies": [
+    "dense_only",
+    "hybrid",
+    "rerank"
+  ],
+  "settings": {
+    "overfetch_k": 20,
+    "rrf_k": 60,
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "reranker_model": "BAAI/bge-reranker-base"
+  },
+  "commit": "04bee3bf01bbd488e02d93589a7e68585761b9b3"
+}
