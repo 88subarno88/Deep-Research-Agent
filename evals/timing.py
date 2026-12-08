@@ -16,6 +16,7 @@ latency per question.
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 from statistics import mean, median
 
 from evals.compare import _percentile
@@ -32,13 +33,28 @@ def summary(rows: list[dict]) -> dict:
         walls = [r["timings"].get(stage, {}).get("wall_s", 0.0) for r in ok]
         if any(walls):
             stages[stage] = {"median": median(walls), "mean": mean(walls)}
+    costs = [r.get("cost") or {} for r in ok]
     return {
         "questions": len(ok),
         "errors": len(rows) - len(ok),
         "p50": _percentile(latencies, 0.5) if latencies else None,
         "p90": _percentile(latencies, 0.9) if latencies else None,
         "stages": stages,
+        "cost_usd": mean(c.get("cost_usd", 0.0) for c in costs) if costs else None,
+        "tokens": mean(c.get("total_tokens", 0) for c in costs) if costs else None,
     }
+
+
+def timed_runs(runs_dir: Path = RUNS_DIR) -> list[str]:
+    """Run ids whose outputs have per-stage timings, newest first."""
+    if not runs_dir.exists():
+        return []
+    ids = [
+        d.name
+        for d in runs_dir.iterdir()
+        if (d / "outputs.jsonl").exists() and any(r.get("timings") for r in read_outputs(d))
+    ]
+    return sorted(ids, reverse=True)  # ids start with a UTC timestamp
 
 
 def table(runs: dict[str, dict]) -> str:

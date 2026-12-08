@@ -100,10 +100,27 @@ def test_timing_summary_and_table():
         {"latency_sec": 20.0, "timings": {"search": {"wall_s": 6.0}}},
         {"latency_sec": 99.0, "error": "boom", "timings": {}},
     ]
+    rows[0]["cost"] = {"cost_usd": 0.02, "total_tokens": 3000}
+    rows[1]["cost"] = {"cost_usd": 0.0, "total_tokens": 1000}
     s = timing.summary(rows)
+    assert (s["cost_usd"], s["tokens"]) == (0.01, 2000)
     assert (s["questions"], s["errors"], s["p50"]) == (2, 1, 15.0)
     assert s["stages"]["search"] == {"median": 5.0, "mean": 5.0}
     assert s["stages"]["embed"]["median"] == 1.0  # a question without it counts 0
     text = timing.table({"before": s, "after": s})
     assert "| search | 5.0 / 5.0 | 5.0 / 5.0 |" in text
     assert "| **latency p50** | 15.0 | 15.0 |" in text
+
+
+def test_timed_runs_lists_only_runs_with_timings(tmp_path):
+    import json
+
+    from evals import timing
+
+    for run_id, timings in [("20261201-a", None), ("20261202-b", {"plan": {"wall_s": 1.0}}),
+                            ("20261203-c", {"plan": {"wall_s": 2.0}})]:  # fmt: skip
+        (tmp_path / run_id).mkdir()
+        row = {"id": "q1", "latency_sec": 1.0} | ({"timings": timings} if timings else {})
+        (tmp_path / run_id / "outputs.jsonl").write_text(json.dumps(row) + "\n")
+    assert timing.timed_runs(tmp_path) == ["20261203-c", "20261202-b"]
+    assert timing.timed_runs(tmp_path / "missing") == []

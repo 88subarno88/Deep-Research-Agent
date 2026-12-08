@@ -2,6 +2,7 @@ import asyncio
 import io
 import re
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -22,9 +23,11 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from evals import compare
+from evals import compare, timing
+from evals.generate import RUNS_DIR, read_outputs
 from evals.judge import RESULTS_DIR
 from src.logging_setup import configure_logging
+from src.observability import STAGES
 from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator
 
 configure_logging()
@@ -38,7 +41,7 @@ GREY = colors.HexColor("#475569")
 st.set_page_config(page_title="Deep Research Agent", layout="wide")
 st.title("Deep Research Agent — Memory & Evals")
 
-tab_run, tab_evals = st.tabs(["Ask a question", "Benchmark results"])
+tab_run, tab_evals, tab_time = st.tabs(["Ask a question", "Benchmark results", "Time and cost"])
 
 
 # PDF helpers
@@ -278,10 +281,18 @@ async def _run_agent(question, provider, strategy):
     orch = Orchestrator(provider=provider, retrieval_strategy=strategy)
     await orch.setup()
     try:
+        start = time.perf_counter()
         res = await orch.run(question)
-        cost = res.cost.get("cost_usd", 0.0) if isinstance(res.cost, dict) else 0.0
-        tokens = res.cost.get("total_tokens", 0) if isinstance(res.cost, dict) else 0
-        return res.report.text, res.report.sources, cost, tokens, len(res.worker_results)
+        return {
+            "answer": res.report.text,
+            "sources": res.report.sources,
+            "cost": res.cost.get("cost_usd", 0.0),
+            "tokens": res.cost.get("total_tokens", 0),
+            "n_workers": len(res.worker_results),
+            "latency": time.perf_counter() - start,
+            "timings": res.timings,
+            "trace_id": res.trace_id,
+        }
     finally:
         if hasattr(orch, "store") and hasattr(orch.store, "close"):
             await orch.store.close()
@@ -302,6 +313,15 @@ def _load_results(judge_slug):
     except ValueError as e:
         st.warning(f"Could not pool the runs: {e}")
         return []
+
+
+def _stage_chart(seconds: dict[str, float], table: bool = True):
+    """One bar per stage, in pipeline order; `table` adds the numbers below it."""
+    rows = [{"stage": s, "seconds": round(seconds[s], 1)} for s in STAGES if s in seconds]
+    st.bar_chart(rows, x="stage", y="seconds", horizontal=True, sort=False)
+    if table:
+        with st.expander("As a table"):
+            st.dataframe(rows, hide_index=True)
 
 
 def _judges():
@@ -330,17 +350,9 @@ with tab_run:
             "this can take a minute or two on a local model."
         ):
             try:
-                answer, sources, cost, tokens, n_workers = asyncio.run(
+                st.session_state["last"] = {"question": question} | asyncio.run(
                     _run_agent(question, provider, strategy)
                 )
-                st.session_state["last"] = {
-                    "question": question,
-                    "answer": answer,
-                    "sources": sources,
-                    "cost": cost,
-                    "tokens": tokens,
-                    "n_workers": n_workers,
-                }
             except Exception as e:
                 st.session_state.pop("last", None)
                 st.error(f"Run failed: {e}")
@@ -356,10 +368,18 @@ with tab_run:
             st.subheader("Sources")
             for i, url in enumerate(last["sources"], 1):
                 st.markdown(f"[{i}] {url}")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Workers run", last["n_workers"])
-        c2.metric("Tokens", last["tokens"])
-        c3.metric("Cost (USD)", f"${last['cost']:.4f}")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Time", f"{last['latency']:.0f} s")
+        c2.metric("Workers run", last["n_workers"])
+        c3.metric("Tokens", last["tokens"])
+        c4.metric("Cost (USD)", f"${last['cost']:.4f}")
+        if last.get("timings"):
+            st.caption(
+                "Where the time went: seconds during which each stage was running "
+                "(workers run in parallel, so stages overlap)."
+            )
+            _stage_chart({s: v["wall_s"] for s, v in last["timings"].items()})
+            st.caption(f"Trace id: `{last['trace_id']}`")
 
         st.divider()
         st.write("**Download this report**")
@@ -445,3 +465,39 @@ with tab_evals:
                 )
             else:
                 st.caption("README.md not found in project root.")
+
+
+# UI: Time and cost
+
+with tab_time:
+    st.subheader("Where the time and money go")
+    run_ids = timing.timed_runs(RUNS_DIR)
+    if not run_ids:
+        st.info(
+            "No runs with per-stage timings here. Runs made since S12 record them; "
+            "make one with: python -m evals.generate --strategy rerank --limit 10"
+        )
+    else:
+        chosen = st.multiselect(
+            "Runs (evals/runs/, newest first)", run_ids, default=run_ids[:1], max_selections=4
+        )
+        summaries = {r: timing.summary(read_outputs(RUNS_DIR / r)) for r in chosen}
+        for run_id, s in summaries.items():
+            st.markdown(f"**{run_id}**")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Questions", f"{s['questions']} ({s['errors']} errors)")
+            m2.metric("Latency p50 / p90", f"{s['p50']:.0f} / {s['p90']:.0f} s")
+            m3.metric("Tokens per question", f"{s['tokens']:,.0f}")
+            m4.metric("Cost per question", f"${s['cost_usd']:.4f}")
+        if summaries:
+            first = next(iter(summaries))
+            st.caption(f"Median seconds per question in each stage: {first}")
+            _stage_chart(
+                {k: v["median"] for k, v in summaries[first]["stages"].items()}, table=False
+            )
+            st.markdown(timing.table(summaries))
+            st.caption(
+                "A stage's time is how long at least one of its steps was running. "
+                "Workers run in parallel, so stage times overlap and add up to more "
+                "than the latency. Local models cost $0."
+            )
