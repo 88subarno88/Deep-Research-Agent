@@ -4,11 +4,12 @@ Stage 3 of the eval: compare judged runs, with uncertainty.
     python -m evals.compare [RESULT.json ...] [--judge ollama-qwen2.5-7b]
                             [--baseline closed_book] [--write-readme]
 
-With no files, takes the latest result per strategy in evals/results/. All
-results must come from the same judge and read the same corpus: scores from
-different judges, or from runs on different corpora, aren't comparable.
+With no files, takes every result in evals/results/. All results must come
+from the same judge and read the same corpus: scores from different judges, or
+from runs on different corpora, aren't comparable. Repeated runs of a strategy
+are pooled (see pool): each question scores its mean over the runs.
 
-Prints two tables:
+Prints these tables:
 
   1. each strategy's mean per metric with a 95% bootstrap confidence interval
      (1,000 resamples of the questions, fixed seed);
@@ -16,9 +17,11 @@ Prints two tables:
      ablation ladder (closed_book -> dense_only -> hybrid -> rerank), or every
      strategy against --baseline. For each: the mean difference with a paired
      bootstrap 95% CI, and two p-values (paired bootstrap, Wilcoxon
-     signed-rank), each Holm-corrected over every test in the table.
+     signed-rank), each Holm-corrected over every test in the table;
+  3. correctness by question type, when the runs used the current dataset;
+  4. with repeated runs, each run's own mean, to show the run-to-run spread.
 
---write-readme puts both tables in README.md between the
+--write-readme puts the tables in README.md between the
 <!-- results:start --> and <!-- results:end --> markers.
 
 The statistics are written out here (no scipy dependency); tests check them
@@ -36,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean
 
+from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
 from evals.judge import RESULTS_DIR
 from src.orchestrator import STRATEGIES
 
@@ -157,17 +161,24 @@ def holm(pvalues: list[float]) -> list[float]:
 
 @dataclass
 class Result:
+    """One judged run, or several runs of one strategy pooled (see pool)."""
+
     label: str
     strategy: str
-    run_id: str
+    run_ids: list[str]
     judge: str
     commit: str | None
     dirty: bool
     dataset_sha256: str | None
     corpus: str | None  # frozen corpus version; None for live runs
-    error_rate: float | None
-    questions: int
+    error_rate: float | None  # pooled: the mean over the runs
+    questions: int  # per run
     values: dict[str, dict[str, float]]  # metric -> question id -> value
+    run_means: dict[str, list[float]]  # metric -> each run's mean
+
+    @property
+    def run_id(self) -> str:
+        return ", ".join(self.run_ids)
 
 
 def _number(v) -> bool:
@@ -189,7 +200,7 @@ def load_result(path: Path) -> Result:
     return Result(
         label=run.get("strategy", data["run_id"]),
         strategy=run.get("strategy", "?"),
-        run_id=data["run_id"],
+        run_ids=[data["run_id"]],
         judge=data["judge"]["spec"],
         commit=git.get("commit"),
         dirty=bool(git.get("dirty")),
@@ -198,21 +209,82 @@ def load_result(path: Path) -> Result:
         error_rate=data["aggregate"].get("error_rate"),
         questions=data["aggregate"].get("questions", len(data["questions"])),
         values=values,
+        run_means={key: [mean(v.values())] for key, v in values.items() if v},
     )
 
 
-def latest_results(results_dir: Path, judge_slug: str | None) -> list[Path]:
-    """The newest result file per strategy (optionally for one judge)."""
-    newest: dict[str, tuple[str, Path]] = {}
-    for path in results_dir.glob("*__*.json"):
-        if judge_slug and not path.stem.endswith(f"__{judge_slug}"):
+def result_files(results_dir: Path, judge_slug: str | None = None) -> list[Path]:
+    """Every judged result in results_dir, optionally from one judge only."""
+    return sorted(
+        path
+        for path in results_dir.glob("*__*.json")
+        if not judge_slug or path.stem.endswith(f"__{judge_slug}")
+    )
+
+
+def pool(results: list[Result]) -> list[Result]:
+    """One result per strategy: repeated runs of a strategy are pooled.
+
+    A question's pooled score is its mean over the runs that answered it, so
+    the question stays the unit that the CIs and paired tests resample: three
+    runs give each question a steadier score, not three times the questions.
+    Each run's own mean is kept in run_means, to show the run-to-run spread.
+    Only repeats of one setup are pooled: same judge, corpus, code and dataset.
+    """
+    groups: dict[str, list[Result]] = {}
+    for r in results:
+        groups.setdefault(r.strategy, []).append(r)
+    pooled = []
+    for strategy, group in groups.items():
+        if len(group) == 1:
+            pooled.append(group[0])
             continue
-        data = json.loads(path.read_text())
-        strategy = data.get("run", {}).get("strategy", data["run_id"])
-        stamp = data.get("judged_at", "")
-        if strategy not in newest or stamp > newest[strategy][0]:
-            newest[strategy] = (stamp, path)
-    return [p for _, p in newest.values()]
+        for attr, what in (
+            ("judge", "judges"),
+            ("corpus", "corpora"),
+            ("commit", "commits"),
+            ("dataset_sha256", "datasets"),
+        ):
+            if len({getattr(r, attr) for r in group}) > 1:
+                raise ValueError(
+                    f"the {strategy} runs come from different {what}; "
+                    "only repeats of one setup can be pooled"
+                )
+        values: dict[str, dict[str, float]] = {}
+        for key, _, _ in METRICS:
+            per_question: dict[str, list[float]] = {}
+            for r in group:
+                for q, v in r.values[key].items():
+                    per_question.setdefault(q, []).append(v)
+            values[key] = {q: mean(vs) for q, vs in sorted(per_question.items())}
+        rates = [r.error_rate for r in group]
+        first = group[0]
+        pooled.append(
+            Result(
+                label=strategy,
+                strategy=strategy,
+                run_ids=[i for r in group for i in r.run_ids],
+                judge=first.judge,
+                commit=first.commit,
+                dirty=any(r.dirty for r in group),
+                dataset_sha256=first.dataset_sha256,
+                corpus=first.corpus,
+                error_rate=None if None in rates else mean(rates),
+                questions=first.questions,
+                values=values,
+                run_means={
+                    key: [m for r in group for m in r.run_means.get(key, [])]
+                    for key, _, _ in METRICS
+                    if any(key in r.run_means for r in group)
+                },
+            )
+        )
+    return pooled
+
+
+def load_results(paths: list[Path]) -> list[Result]:
+    """Load, pool repeated runs, and put the strategies in ladder order."""
+    return ladder_order(pool([load_result(p) for p in paths]))
 
 
 def ladder_order(results: list[Result]) -> list[Result]:
@@ -308,11 +380,48 @@ def summary_rows(results: list[Result]) -> list[dict]:
 
 
 def summary_table(results: list[Result]) -> str:
-    head = ["Strategy", "Errors"] + [f"{title} {'↑' if up else '↓'}" for _, title, up in METRICS]
+    head = ["Strategy", "Runs", "Errors"] + [
+        f"{title} {'↑' if up else '↓'}" for _, title, up in METRICS
+    ]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in results:
         errors = "–" if r.error_rate is None else f"{r.error_rate:.0%} of {r.questions}"
-        cells = [f"`{r.label}`", errors] + [_cell(r.values[k], k) for k, _, _ in METRICS]
+        cells = [f"`{r.label}`", str(len(r.run_ids)), errors]
+        cells += [_cell(r.values[k], k) for k, _, _ in METRICS]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def spread_table(results: list[Result]) -> str:
+    """Each run's own mean, for the strategies that were run more than once."""
+    repeated = [r for r in results if len(r.run_ids) > 1]
+    keys = [(k, t) for k, t, _ in METRICS if any(r.run_means.get(k) for r in repeated)]
+    head = ["Strategy"] + [title for _, title in keys]
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for r in repeated:
+        cells = [f"`{r.label}`"]
+        for key, _ in keys:
+            means = r.run_means.get(key, [])
+            cells.append(" / ".join(_fmt(m, key) for m in means) if means else "–")
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+BREAKDOWN_METRIC = "correctness"
+
+
+def type_table(results: list[Result], types: dict[str, str], key: str = BREAKDOWN_METRIC) -> str:
+    """One metric per question type: mean [95% CI] (n) for each strategy."""
+    counts: dict[str, int] = {}
+    for t in types.values():
+        counts[t] = counts.get(t, 0) + 1
+    order = sorted(counts, key=lambda t: (-counts[t], t))
+    head = ["Strategy"] + [f"{t.replace('_', ' ')} ({counts[t]})" for t in order]
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for r in results:
+        cells = [f"`{r.label}`"]
+        for t in order:
+            cells.append(_cell({q: v for q, v in r.values[key].items() if types.get(q) == t}, key))
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
@@ -340,14 +449,24 @@ def comparison_table(comparisons: list[Comparison]) -> str:
     return "\n".join(lines)
 
 
-def report(results: list[Result], baseline: str | None = None) -> str:
+def report(
+    results: list[Result], baseline: str | None = None, types: dict[str, str] | None = None
+) -> str:
+    """The README results section. `types` (question id -> type) adds the breakdown."""
     judges = {r.judge for r in results}
+    repeated = any(len(r.run_ids) > 1 for r in results)
+    explain = "Means over the questions each run answered; 95% bootstrap CIs in brackets. "
+    if repeated:
+        explain = (
+            "Each question's score is its mean over the strategy's runs; the table gives "
+            "the mean over questions, with 95% bootstrap CIs (resampling questions) in "
+            "brackets. Errors: the mean share of questions a run crashed on. "
+        )
     parts = [
         summary_table(results),
         "",
-        "Means over the questions each run answered; 95% bootstrap CIs in brackets. "
-        "↑ higher is better, ↓ lower is better. Citation recall covers only questions "
-        "that list required sources.",
+        explain + "↑ higher is better, ↓ lower is better. Citation recall covers only "
+        "questions that list required sources.",
     ]
     comparisons = compare(results, baseline)
     if comparisons:
@@ -356,7 +475,26 @@ def report(results: list[Result], baseline: str | None = None) -> str:
             comparison_table(comparisons),
             "",
             "Δ is the second strategy minus the first, on the questions both answered. "
-            f"p-values are Holm-corrected over all {len(comparisons)} tests in this table.",
+            f"p-values are Holm-corrected over all {len(comparisons)} tests in this table. "
+            f"With {RESAMPLES:,} resamples a bootstrap p-value can't go below "
+            f"1/{RESAMPLES + 1:,}, so here the corrected one can't go below "
+            f"{_p(min(1.0, len(comparisons) / (RESAMPLES + 1)))}; "
+            "the Wilcoxon p-value has no such floor.",
+        ]
+    if types:
+        title = next(t for k, t, _ in METRICS if k == BREAKDOWN_METRIC)
+        parts += [
+            "",
+            f"{title} by question type (number of questions in brackets):",
+            "",
+            type_table(results, types),
+        ]
+    if repeated:
+        parts += [
+            "",
+            "Run to run: each run's own mean, run by run.",
+            "",
+            spread_table(results),
         ]
     corpora = {r.corpus for r in results}
     if len(corpora) > 1:
@@ -367,11 +505,21 @@ def report(results: list[Result], baseline: str | None = None) -> str:
         corpus_note = f"Corpus: frozen `{next(iter(corpora))}`."
     notes = [f"Judge: `{next(iter(judges))}`.", corpus_note]
     notes += [
-        f"`{r.label}`: run `{r.run_id}`" + (" (dirty tree)" if r.dirty else "") for r in results
+        f"`{r.label}`: {'runs' if len(r.run_ids) > 1 else 'run'} "
+        + ", ".join(f"`{i}`" for i in r.run_ids)
+        + (" (dirty tree)" if r.dirty else "")
+        for r in results
     ]
     if len({r.dataset_sha256 for r in results}) > 1:
         notes.append("**Warning:** the runs used different versions of the dataset.")
     return "\n".join(parts + [""] + [f"- {n}" for n in notes])
+
+
+def question_types(results: list[Result], dataset: Path = DATASET_PATH) -> dict[str, str] | None:
+    """Question id -> type from the dataset, if the runs used this very dataset."""
+    if {r.dataset_sha256 for r in results} != {dataset_sha256(dataset)}:
+        return None
+    return {row["id"]: row["type"] for row in load_dataset(dataset) if row.get("type")}
 
 
 def write_readme(text: str, readme: Path = README) -> None:
@@ -396,10 +544,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--write-readme", action="store_true", help="update the README results table")
     args = ap.parse_args(argv)
 
-    paths = args.results or latest_results(args.results_dir, args.judge)
+    paths = args.results or result_files(args.results_dir, args.judge)
     if not paths:
         sys.exit(f"error: no results in {args.results_dir}")
-    results = ladder_order([load_result(p) for p in paths])
+    try:
+        results = load_results(paths)
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
     if len({r.judge for r in results}) > 1:
         sys.exit(
             "error: these results come from different judges "
@@ -411,10 +562,8 @@ def main(argv: list[str] | None = None) -> None:
             f"error: these runs read different corpora ({', '.join(names)}); "
             "a table must not mix them"
         )
-    if len({r.label for r in results}) < len(results):
-        sys.exit("error: two results for the same strategy; pass the files explicitly")
     try:
-        text = report(results, args.baseline)
+        text = report(results, args.baseline, question_types(results))
     except ValueError as exc:
         sys.exit(f"error: {exc}")
     print(text)

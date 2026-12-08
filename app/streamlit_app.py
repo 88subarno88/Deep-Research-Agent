@@ -288,15 +288,19 @@ async def _run_agent(question, provider, strategy):
 
 
 def _load_results(judge_slug):
-    """The latest judged result per strategy for one judge, in ladder order."""
-    paths = compare.latest_results(RESULTS_DIR, judge_slug) if RESULTS_DIR.exists() else []
+    """One judge's results, repeated runs pooled per strategy, in ladder order."""
+    paths = compare.result_files(RESULTS_DIR, judge_slug) if RESULTS_DIR.exists() else []
     results = []
     for path in paths:
         try:
             results.append(compare.load_result(path))
         except (KeyError, ValueError) as e:
             st.warning(f"Could not read {path.name}: {e}")
-    return compare.ladder_order(results)
+    try:
+        return compare.ladder_order(compare.pool(results))
+    except ValueError as e:
+        st.warning(f"Could not pool the runs: {e}")
+        return []
 
 
 def _judges():
@@ -410,7 +414,7 @@ with tab_evals:
         if chart:
             st.caption("Answer correctness (0-1) per strategy")
             st.bar_chart(chart)
-        st.markdown(compare.report(results))
+        st.markdown(compare.report(results, types=compare.question_types(results)))
 
         st.divider()
         st.write("**Download the benchmark report**")
@@ -420,7 +424,7 @@ with tab_evals:
                 "Download PDF",
                 data=benchmark_pdf(
                     rows,
-                    [f"Judge: {judge_slug}."] + [f"{r.label}: run {r.run_id}" for r in results],
+                    [f"Judge: {judge_slug}."] + [f"{r.label}: runs {r.run_id}" for r in results],
                 ),
                 file_name="benchmark_report.pdf",
                 mime="application/pdf",

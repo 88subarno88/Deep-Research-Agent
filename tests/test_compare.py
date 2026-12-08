@@ -89,8 +89,12 @@ def _result_file(
     judge="ollama/fake",
     judged_at="2026-12-07T10:00:00",
     corpus="v1",
+    run=None,
+    commit="abc",
+    dataset="d",
 ):
     """A judge result whose questions score `scores` (None = crashed question)."""
+    run_id = run or f"run-{strategy}"
     questions = [
         {
             "id": f"q{i:03d}",
@@ -104,11 +108,11 @@ def _result_file(
     ]
     errors = sum(s is None for s in scores)
     data = {
-        "run_id": f"run-{strategy}",
+        "run_id": run_id,
         "run": {
             "strategy": strategy,
-            "git": {"commit": "abc", "dirty": False},
-            "dataset": {"sha256": "d"},
+            "git": {"commit": commit, "dirty": False},
+            "dataset": {"sha256": dataset},
             "corpus": {"version": corpus},
         },
         "judge": {"spec": judge},
@@ -116,7 +120,7 @@ def _result_file(
         "aggregate": {"questions": len(scores), "error_rate": errors / len(scores)},
         "questions": questions,
     }
-    path = results_dir / f"run-{strategy}-{judged_at[-2:]}__{judge.replace('/', '-')}.json"
+    path = results_dir / f"{run_id}-{judged_at[-2:]}__{judge.replace('/', '-')}.json"
     path.write_text(json.dumps(data))
     return path
 
@@ -157,12 +161,89 @@ def test_baseline_compares_everything_with_one_strategy(tmp_path):
         cmp.compare(results, baseline="rerank")
 
 
-def test_latest_result_per_strategy_for_one_judge(tmp_path):
-    _result_file(tmp_path, "hybrid", [0.5], judged_at="2026-12-07T10:00:01")
-    newest = _result_file(tmp_path, "hybrid", [0.5], judged_at="2026-12-07T10:00:02")
+def test_result_files_for_one_judge(tmp_path):
+    a = _result_file(tmp_path, "hybrid", [0.5], run="r1")
+    b = _result_file(tmp_path, "hybrid", [0.5], run="r2")
     other_judge = _result_file(tmp_path, "rerank", [0.5], judge="gemini/flash")
-    assert cmp.latest_results(tmp_path, "ollama-fake") == [newest]
-    assert set(cmp.latest_results(tmp_path, None)) == {newest, other_judge}
+    assert cmp.result_files(tmp_path, "ollama-fake") == sorted([a, b])
+    assert set(cmp.result_files(tmp_path)) == {a, b, other_judge}
+
+
+def test_repeated_runs_pool_into_per_question_means(tmp_path):
+    files = [
+        _result_file(tmp_path, "hybrid", [1.0, 0.5, 0.0], run="r1"),
+        _result_file(tmp_path, "hybrid", [0.5, None, 0.0], run="r2"),  # r2 crashed on q001
+        _result_file(tmp_path, "hybrid", [0.0, 0.5, 0.0], run="r3"),
+        _result_file(tmp_path, "dense_only", [0.25, 0.25, 0.25]),
+    ]
+    dense, hybrid = cmp.load_results(files)
+    assert dense.run_ids == ["run-dense_only"] and dense.run_means["correctness"] == [0.25]
+    assert hybrid.run_ids == ["r1", "r2", "r3"]
+    # Each question once, scored by its mean over the runs that answered it.
+    assert hybrid.values["correctness"] == {"q000": 0.5, "q001": 0.5, "q002": 0.0}
+    assert hybrid.run_means["correctness"] == pytest.approx([0.5, 0.25, 1 / 6])
+    assert hybrid.error_rate == pytest.approx(1 / 9) and hybrid.questions == 3
+    # The paired test still pairs questions: three, not nine.
+    (c,) = [c for c in cmp.compare([dense, hybrid]) if c.metric == "correctness"]
+    assert c.n == 3 and c.diff == pytest.approx((0.25 + 0.25 - 0.25) / 3)
+
+
+@pytest.mark.parametrize(
+    ("change", "what"),
+    [
+        ({"commit": "fff"}, "commits"),
+        ({"corpus": "v2"}, "corpora"),
+        ({"dataset": "e"}, "datasets"),
+        ({"judge": "gemini/flash"}, "judges"),
+    ],
+)
+def test_only_repeats_of_one_setup_are_pooled(tmp_path, change, what):
+    a = _result_file(tmp_path, "hybrid", [0.5], run="r1")
+    b = _result_file(tmp_path, "hybrid", [0.5], run="r2", **change)
+    with pytest.raises(ValueError, match=f"different {what}"):
+        cmp.load_results([a, b])
+    with pytest.raises(SystemExit, match=f"different {what}"):
+        cmp.main([str(a), str(b)])
+
+
+def test_the_report_shows_the_run_to_run_spread(tmp_path):
+    files = [
+        _result_file(tmp_path, "hybrid", [1.0, 0.5], run="r1"),
+        _result_file(tmp_path, "hybrid", [0.5, 0.5], run="r2"),
+        _result_file(tmp_path, "dense_only", [0.5, 0.25]),
+    ]
+    text = cmp.report(cmp.load_results(files))
+    assert "| `hybrid` | 2 | 0% of 2 | 0.62 [" in text
+    assert "Each question's score is its mean over the strategy's runs" in text
+    assert "| `hybrid` | 0.75 / 0.50 | 0.75 / 0.50 | 10.0 / 10.0 |" in text
+    assert "| `dense_only` | 0.38" not in text.split("Run to run")[1]  # one run: no spread row
+    assert "`hybrid`: runs `r1`, `r2`" in text
+
+
+def test_the_breakdown_by_question_type(tmp_path):
+    files = [
+        _result_file(tmp_path, "dense_only", [0.0, 0.5, 1.0]),
+        _result_file(tmp_path, "hybrid", [0.5, 0.5, 0.0]),
+    ]
+    types = {"q000": "multi_hop", "q001": "definition", "q002": "definition"}
+    text = cmp.report(cmp.load_results(files), types=types)
+    assert "Correctness by question type" in text
+    # Commonest type first, the question count in the header.
+    assert "| Strategy | definition (2) | multi hop (1) |" in text
+    assert "| `dense_only` | 0.75 [0.50, 1.00] (n=2) | 0.00 (n=1) |" in text
+    assert "by question type" not in cmp.report(cmp.load_results(files))
+
+
+def test_question_types_come_from_the_dataset_the_runs_used(tmp_path):
+    dataset = tmp_path / "dataset.jsonl"
+    dataset.write_text(
+        '{"question": "a", "type": "definition"}\n{"question": "b", "type": "multi_hop"}\n'
+    )
+    sha = cmp.dataset_sha256(dataset)
+    same = cmp.load_results([_result_file(tmp_path, "hybrid", [0.5], dataset=sha)])
+    assert cmp.question_types(same, dataset) == {"q001": "definition", "q002": "multi_hop"}
+    other = cmp.load_results([_result_file(tmp_path, "rerank", [0.5], dataset="old")])
+    assert cmp.question_types(other, dataset) is None  # ids may mean other questions
 
 
 def test_results_from_different_judges_are_refused(tmp_path, capsys):
@@ -200,9 +281,11 @@ def test_report_and_readme(tmp_path, capsys):
 
     results = cmp.ladder_order([cmp.load_result(a), cmp.load_result(b)])
     text = cmp.report(results)
-    assert "| `dense_only` | 20% of 5 | 0.50 [" in text
+    assert "| `dense_only` | 1 | 20% of 5 | 0.50 [" in text
     assert "(n=4)" in text and "(n=5)" in text
     assert "| `dense_only` → `hybrid` | Correctness | 4 | +0.38 [" in text
+    # Three tests (correctness, faithfulness, latency): the floor is 3/1001.
+    assert "the corrected one can't go below 0.003;" in text
     assert "Judge: `ollama/fake`" in text and "Corpus: frozen `v1`." in text
 
     cmp.write_readme(text, readme)
