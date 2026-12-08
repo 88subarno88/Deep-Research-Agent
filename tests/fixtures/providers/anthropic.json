@@ -1,0 +1,28 @@
+{
+  "source": "NOT RECORDED: written from the API reference (https://docs.claude.com/en/api/messages), since no Anthropic key was available. With output_config.format the JSON arrives in the text block; a thinking block may come first.",
+  "response": {
+    "id": "msg_fixture",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "",
+        "signature": "fixture-signature"
+      },
+      {
+        "type": "text",
+        "text": "{\"sufficient\": false, \"reasoning\": \"The passage names BM25's parameters but does not compare it with TF-IDF.\", \"rewritten_query\": \"How does BM25 improve on TF-IDF?\"}"
+      }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 190,
+      "output_tokens": 160,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0
+    }
+  }
+}
