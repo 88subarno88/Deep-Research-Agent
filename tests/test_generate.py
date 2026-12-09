@@ -234,6 +234,34 @@ async def test_resume_refuses_a_run_with_other_models(tmp_path, dataset, monkeyp
         await _generate(tmp_path, dataset, resume=run_dir.name)
 
 
+async def test_a_dependency_passing_run_is_its_own_arm(tmp_path, dataset, monkeypatch):
+    monkeypatch.setattr(settings, "dependency_passing", True)
+    run_dir, _ = await _generate(tmp_path, dataset, limit=1)
+    assert "-hybrid+deps-ollama-" in run_dir.name
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["strategy"] == "hybrid" and manifest["settings"]["dependency_passing"]
+    # Resuming with the flag off would mix the two arms in one run.
+    monkeypatch.setattr(settings, "dependency_passing", False)
+    with pytest.raises(ValueError, match="DEPENDENCY_PASSING=True"):
+        await _generate(tmp_path, dataset, resume=run_dir.name)
+
+
+async def test_type_picks_questions_of_one_type(tmp_path):
+    path = tmp_path / "typed.jsonl"
+    rows = [
+        {"type": "definition", "question": "What is RRF?", "ground_truth": "-"},
+        {"type": "multi_hop", "question": "Who made BM25 and when?", "ground_truth": "-"},
+        {"type": "multi_hop", "question": "What did ColBERT improve?", "ground_truth": "-"},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    run_dir, stub = await _generate(tmp_path, path, question_type="multi_hop", limit=1)
+    assert stub.asked == ["Who made BM25 and when?"]
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["dataset"]["type"] == "multi_hop"
+    with pytest.raises(ValueError, match="--type multi_hop"):
+        await _generate(tmp_path, path, resume=run_dir.name)
+
+
 def test_git_state_reads_the_real_repo():
     state = gen.git_state()
     assert len(state["commit"]) == 40 and isinstance(state["dirty"], bool)
