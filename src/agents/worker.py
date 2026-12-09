@@ -208,13 +208,23 @@ class Worker:
         await self._store_documents(docs)
         return notes
 
+    def _optional_source_deadline(self) -> float | None:
+        """Seconds to wait for Wikipedia or arXiv: bounded when answering live,
+        unbounded in a corpus build, which needs every source it can get."""
+        return settings.optional_source_timeout_s if self.mode == "live" else None
+
     async def _wikipedia(self, query: str) -> tuple[tuple[str, str, str] | None, str | None]:
         """Wikipedia's top page as (url, title, text), and a note if the search failed.
         Reliable and never blocked; also the fallback when Tavily fails."""
         self.cost.record_tool("wikipedia")
         try:
             with span("search", source="wikipedia"):
-                wiki = await wikipedia_search(query)
+                async with asyncio.timeout(self._optional_source_deadline()):
+                    wiki = await wikipedia_search(query)
+        except TimeoutError:
+            log.warning("Wikipedia search took over %.0f s; going on without it",
+                        settings.optional_source_timeout_s)  # fmt: skip
+            return None, "Wikipedia search timed out"
         except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
             log.warning("Wikipedia search failed: %r", exc)
             return None, "Wikipedia search failed"
@@ -227,7 +237,12 @@ class Worker:
         self.cost.record_tool("arxiv")
         try:
             with span("search", source="arxiv"):
-                papers = await arxiv_search(query, max_results=2)
+                async with asyncio.timeout(self._optional_source_deadline()):
+                    papers = await arxiv_search(query, max_results=2)
+        except TimeoutError:
+            log.warning("arXiv search took over %.0f s; going on without it",
+                        settings.optional_source_timeout_s)  # fmt: skip
+            return [], "arXiv search timed out"
         except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
             log.warning("arXiv search failed: %r", exc)
             return [], "arXiv search failed"

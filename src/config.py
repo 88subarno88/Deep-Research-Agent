@@ -101,6 +101,11 @@ class Settings(BaseSettings):
 
     max_subquestions: int = 6
     max_corrective_retries: int = 1
+    # In live use, how long a worker waits for Wikipedia or arXiv before going
+    # on without it. A busy arXiv (429s, retried after 10 and 30 s, and 20 s
+    # read timeouts) once held searches for up to 3.5 min. Corpus builds wait
+    # as long as it takes.
+    optional_source_timeout_s: float = 20.0
 
     # How many agent runs in flight at once during eval
     eval_concurrency: int = 2
