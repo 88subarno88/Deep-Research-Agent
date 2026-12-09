@@ -217,6 +217,7 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
                 "retries": wr.retries,
                 "notes": wr.notes,
                 "failed": wr.failed,
+                "prior_query": wr.prior_query,
             }
             for wr in result.worker_results
         ],

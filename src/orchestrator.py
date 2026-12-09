@@ -215,9 +215,9 @@ class Orchestrator:
         by_id = {sq.id: sq for sq in plan.subquestions}
         pending = set(by_id)
 
-        async def guarded(question: str) -> WorkerResult:
+        async def guarded(question: str, prior: list[WorkerResult]) -> WorkerResult:
             try:
-                return await worker.run(question)
+                return await worker.run(question, prior)
             except (BudgetExceeded, FetchForbidden, SourceUnavailable):
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate one sub-question's failure
@@ -237,7 +237,15 @@ class Orchestrator:
                 # gets past `guarded`), the others are cancelled instead of
                 # running on and spending tokens in the background.
                 async with asyncio.TaskGroup() as group:
-                    tasks = {sid: group.create_task(guarded(by_id[sid].question)) for sid in ready}
+                    tasks = {
+                        sid: group.create_task(
+                            guarded(
+                                by_id[sid].question,
+                                [results[dep] for dep in by_id[sid].depends_on if dep in results],
+                            )
+                        )
+                        for sid in ready
+                    }
             except* (BudgetExceeded, FetchForbidden, SourceUnavailable) as group_error:
                 raise group_error.exceptions[0] from None
             for sid, task in tasks.items():

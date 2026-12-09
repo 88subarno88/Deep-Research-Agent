@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 # The stages a run's time is split into. Other spans (run, worker) group them.
 STAGES = (
     "plan",
+    "rewrite",
     "search",
     "scrape",
     "chunk",

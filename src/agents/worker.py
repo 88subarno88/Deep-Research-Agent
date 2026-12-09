@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +46,17 @@ from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedi
 log = logging.getLogger(__name__)
 
 _GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader.txt").read_text()
+_PRIOR_PROMPT = (Path(__file__).parent / "prompts" / "query_rewrite.txt").read_text()
+
+# What a dependent sub-question's query rewrite sees of each prerequisite.
+PRIOR_CHUNKS = 3
+PRIOR_CHUNK_CHARS = 500
+
+
+class PriorQuery(BaseModel):
+    """A dependent sub-question's search query, written from earlier findings."""
+
+    query: str
 
 
 class GraderVerdict(BaseModel):
@@ -84,6 +96,9 @@ class WorkerResult:
     notes: list[str] = field(default_factory=list)
     queries: list[str] = field(default_factory=list)  # every query sent to the web
     failed: bool = False  # the worker raised; the answer is written without it
+    # The query written from prerequisite findings (DEPENDENCY_PASSING), if
+    # it differs from the sub-question.
+    prior_query: str | None = None
 
 
 class Worker:
@@ -107,13 +122,22 @@ class Worker:
         self.strategy = retrieval_strategy
         self.mode = mode
 
-    async def run(self, sub_question: str) -> WorkerResult:
+    async def run(self, sub_question: str, prior: Sequence[WorkerResult] = ()) -> WorkerResult:
+        """Research one sub-question. `prior` holds the results of the
+        sub-questions it depends on; with DEPENDENCY_PASSING on, their
+        findings shape its first search query."""
         with span("worker", sub_question=sub_question, mode=self.mode):
-            return await self._run(sub_question)
+            return await self._run(sub_question, prior)
 
-    async def _run(self, sub_question: str) -> WorkerResult:
+    async def _run(self, sub_question: str, prior: Sequence[WorkerResult] = ()) -> WorkerResult:
         result = WorkerResult(sub_question=sub_question, chunks=[])
         query = sub_question
+        prior = [p for p in prior if p.chunks]
+        if settings.dependency_passing and prior:
+            query = await self._query_from_prior(sub_question, prior)
+            if query != sub_question:
+                result.prior_query = query
+                result.notes.append(f"query from earlier findings -> '{query[:80]}'")
 
         if self.mode == "frozen":
             result.used_memory_only = True
@@ -319,6 +343,28 @@ class Worker:
                     embeddings=embeddings,
                 )
             log.debug("%s %s (%d chunks)", status, url, len(chunks))
+
+    async def _query_from_prior(self, sub_question: str, prior: Sequence[WorkerResult]) -> str:
+        """A search query for `sub_question` that names what its prerequisites
+        found. Falls back to the sub-question if the model fails or returns
+        nothing: a missing rewrite only loses the improvement."""
+        findings = "\n\n".join(
+            f"Earlier sub-question: {p.sub_question}\nFindings:\n"
+            + "\n".join(f"- {c.content[:PRIOR_CHUNK_CHARS]}" for c in p.chunks[:PRIOR_CHUNKS])
+            for p in prior
+        )
+        prompt = f"{findings}\n\nSub-question: {sub_question}"
+        try:
+            with span("rewrite"):
+                reply = await self.llm.generate_structured(
+                    prompt, PriorQuery, system=_PRIOR_PROMPT, cost=self.cost
+                )
+        except BudgetExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("query rewrite failed (%s); searching the sub-question as asked", exc)
+            return sub_question
+        return reply.query.strip() or sub_question
 
     async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> GraderVerdict:
         if not chunks:

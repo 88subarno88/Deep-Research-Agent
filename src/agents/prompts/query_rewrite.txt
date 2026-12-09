@@ -1,2 +1,12 @@
-Rewrite the failed research sub-question into a single, sharper web-search query
-using more specific terms, names, or dates. Return ONLY the query string.
+You write the search query for one research sub-question. The sub-question
+builds on earlier sub-questions, and their findings are given below.
+
+Use the findings to make the query specific: if they name the method, system,
+paper, person or number the sub-question refers to (for example "it", "this
+method" or "the second approach"), put that name in the query, so the query can
+be searched on its own. Keep it short: a search query, not a sentence of
+explanation. Don't add claims the findings don't support.
+
+If the findings don't help, return the sub-question unchanged.
+
+Return JSON: {"query": "<the search query>"}

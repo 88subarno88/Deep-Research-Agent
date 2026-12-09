@@ -62,7 +62,7 @@ class StubOrchestrator:
     async def aclose(self):
         pass
 
-    async def run(self, question):
+    async def run(self, question, prior=()):
         self.asked.append(question)
         await asyncio.sleep(0)  # a real agent awaits its servers, so it can be cancelled
         if question == "BOOM":
@@ -173,7 +173,7 @@ async def test_resume_skips_finished_questions(tmp_path, dataset):
 class ServerDiesOrchestrator(StubOrchestrator):
     """Ollama is killed while the second question is being answered."""
 
-    async def run(self, question):
+    async def run(self, question, prior=()):
         if question == "What is BM25?":
             self.asked.append(question)
             raise httpx.ConnectError("All connection attempts failed")
@@ -192,7 +192,7 @@ async def test_a_lost_server_stops_the_run_without_a_row(tmp_path, dataset, monk
     monkeypatch.setattr(settings, "eval_concurrency", 1)
 
     class Stub(StubOrchestrator):
-        async def run(self, question):
+        async def run(self, question, prior=()):
             if question == "What is BM25?":
                 raise lost
             return await super().run(question)

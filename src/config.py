@@ -101,6 +101,10 @@ class Settings(BaseSettings):
 
     max_subquestions: int = 6
     max_corrective_retries: int = 1
+    # A sub-question that depends on others gets its first search query
+    # rewritten from what they found (one LLM call each). Off until the
+    # benchmark shows it helps (README, "Dependency passing").
+    dependency_passing: bool = False
     # In live use, how long a worker waits for Wikipedia or arXiv before going
     # on without it. A busy arXiv (429s, retried after 10 and 30 s, and 20 s
     # read timeouts) once held searches for up to 3.5 min. Corpus builds wait

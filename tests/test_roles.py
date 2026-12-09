@@ -80,7 +80,7 @@ class RecordingWorker:
     def __init__(self, store, retriever, embedder, llm, *args, **kwargs):
         self.graders.append(llm)
 
-    async def run(self, question: str) -> WorkerResult:
+    async def run(self, question: str, prior=()) -> WorkerResult:
         chunk = Retrieved(1, f"About {question}.", "https://a.example", "A", 1.0)
         return WorkerResult(question, [chunk])
 
