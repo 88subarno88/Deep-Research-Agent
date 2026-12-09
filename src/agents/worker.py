@@ -83,6 +83,7 @@ class WorkerResult:
     retries: int = 0
     notes: list[str] = field(default_factory=list)
     queries: list[str] = field(default_factory=list)  # every query sent to the web
+    failed: bool = False  # the worker raised; the answer is written without it
 
 
 class Worker:

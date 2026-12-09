@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from evals.generate import output_row
 from src import orchestrator as orchestrator_module
 from src.agents.planner import Plan
 from src.agents.worker import WorkerResult
@@ -93,6 +94,10 @@ async def test_a_failing_worker_does_not_sink_the_report(scripted, fake_store, f
     assert failed.chunks == [] and "worker failed: RuntimeError('b broke')" in failed.notes
     # c depended on the failed b and still ran.
     assert [len(wr.chunks) for wr in result.worker_results] == [1, 0, 1]
+    # The loss is recorded: `error` stays None, so the row has to say it.
+    assert [wr.failed for wr in result.worker_results] == [False, True, False]
+    row = output_row({"id": "q1", "question": "question"}, result, 1.0, None)
+    assert row["failed_workers"] == 1 and row["workers"][1]["failed"]
 
 
 async def test_budget_exceeded_stops_the_run_and_cancels_siblings(

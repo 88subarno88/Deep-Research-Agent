@@ -218,7 +218,9 @@ class Orchestrator:
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate one sub-question's failure
                 log.exception("worker failed on %r", question)
-                return WorkerResult(question, chunks=[], notes=[f"worker failed: {exc!r}"])
+                return WorkerResult(
+                    question, chunks=[], notes=[f"worker failed: {exc!r}"], failed=True
+                )
 
         # Topological waves: each pass runs every sub-question whose deps are done.
         while pending:

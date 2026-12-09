@@ -37,6 +37,7 @@ def summary(rows: list[dict]) -> dict:
     return {
         "questions": len(ok),
         "errors": len(rows) - len(ok),
+        "failed_workers": sum(r.get("failed_workers", 0) for r in ok),
         "p50": _percentile(latencies, 0.5) if latencies else None,
         "p90": _percentile(latencies, 0.9) if latencies else None,
         "stages": stages,
@@ -75,6 +76,8 @@ def table(runs: dict[str, dict]) -> str:
         lines.append(f"| **latency {key}** | " + " | ".join(cells) + " |")
     lines.append("| questions (errors) | " + " | ".join(
         f"{r['questions']} ({r['errors']})" for r in runs.values()) + " |")  # fmt: skip
+    lines.append("| failed sub-questions | " + " | ".join(
+        str(r["failed_workers"]) for r in runs.values()) + " |")  # fmt: skip
     return "\n".join(lines)
 
 

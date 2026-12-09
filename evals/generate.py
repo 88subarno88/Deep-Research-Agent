@@ -206,6 +206,9 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
         "sources": sources,
         "dropped_chunks": report.dropped_chunks,
         "plan": [sq.model_dump() for sq in result.plan.subquestions],
+        # Sub-questions whose worker raised: the answer was written without
+        # them, which `error` doesn't show (S12: 12 of 34 lost to GPU OOM).
+        "failed_workers": sum(wr.failed for wr in result.worker_results),
         "workers": [
             {
                 "sub_question": wr.sub_question,
@@ -213,6 +216,7 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
                 "used_memory_only": wr.used_memory_only,
                 "retries": wr.retries,
                 "notes": wr.notes,
+                "failed": wr.failed,
             }
             for wr in result.worker_results
         ],
@@ -334,7 +338,13 @@ async def generate(
             except Exception as exc:  # noqa: BLE001 - recorded, and counted by the judge
                 log.exception("agent failed on %s", row["id"])
                 error = f"{type(exc).__name__}: {exc}"
-            line = json.dumps(output_row(row, result, time.perf_counter() - start, error))
+            out = output_row(row, result, time.perf_counter() - start, error)
+            if out.get("failed_workers"):
+                log.warning(
+                    "%s: %d of %d sub-questions failed; the answer was written without them",
+                    row["id"], out["failed_workers"], len(out["workers"]),
+                )  # fmt: skip
+            line = json.dumps(out)
             async with write_lock:
                 with outputs.open("a") as f:
                     f.write(line + "\n")
