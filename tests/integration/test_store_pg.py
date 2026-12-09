@@ -170,7 +170,7 @@ async def test_frozen_mode_answers_from_pgvector_without_the_web(pg_store, monke
 
         return call
 
-    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many"):
         monkeypatch.setattr(worker_module, name, forbidden(name))
     await _upsert(pg_store, "https://rrf.example", "RRF sums reciprocal ranks of each list.")
     await _upsert(pg_store, "https://bm25.example", "BM25 scores term frequency.")
