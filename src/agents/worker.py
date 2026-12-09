@@ -25,6 +25,7 @@ Modes:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,8 +38,8 @@ from src.memory.retrieval import Retriever
 from src.memory.store import MemoryStore, Retrieved, content_hash
 from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
-from src.observability import BudgetExceeded, CostTracker, trace
-from src.tools.scrape import scrape_url
+from src.observability import BudgetExceeded, CostTracker, span
+from src.tools.scrape import scrape_many
 from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedia_search
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ class WorkerResult:
     retries: int = 0
     notes: list[str] = field(default_factory=list)
     queries: list[str] = field(default_factory=list)  # every query sent to the web
+    failed: bool = False  # the worker raised; the answer is written without it
 
 
 class Worker:
@@ -105,8 +107,11 @@ class Worker:
         self.strategy = retrieval_strategy
         self.mode = mode
 
-    @trace("worker")
     async def run(self, sub_question: str) -> WorkerResult:
+        with span("worker", sub_question=sub_question, mode=self.mode):
+            return await self._run(sub_question)
+
+    async def _run(self, sub_question: str) -> WorkerResult:
         result = WorkerResult(sub_question=sub_question, chunks=[])
         query = sub_question
 
@@ -155,59 +160,93 @@ class Worker:
         """
         if self.mode == "frozen":
             raise FetchForbidden(f"frozen mode must not fetch (query {query!r})")
-        notes: list[str] = []
-        results = await self._web_search(query, notes)
+        # The three sources are searched at once; each one's notes are kept
+        # apart so they come out in the same order every time.
+        web_notes: list[str] = []
+        try:
+            async with asyncio.TaskGroup() as group:
+                web = group.create_task(self._web_search(query, web_notes))
+                wiki = group.create_task(self._wikipedia(query))
+                arxiv = group.create_task(self._arxiv(query))
+        except* SourceUnavailable as group_error:
+            raise group_error.exceptions[0] from None
+        (wiki_doc, wiki_note), (papers, arxiv_note) = wiki.result(), arxiv.result()
+        notes = web_notes + [n for n in (wiki_note, arxiv_note) if n]
 
         docs: list[tuple[str, str, str]] = []  # (url, title, text)
         to_scrape: list[tuple[str, str]] = []  # (url, title) needing a scrape
 
-        for r in results:
+        for r in web.result():
             if not r.url:
                 continue
             if r.raw_content and r.raw_content.strip():
                 docs.append((r.url, r.title, r.raw_content))  # Tavily already has it
             else:
                 to_scrape.append((r.url, r.title))  # fall back to scraping
+        if wiki_doc:
+            docs.append(wiki_doc)
+        docs.extend(papers)
 
-        # Wikipedia: reliable, never blocked. Also the fallback when Tavily fails.
-        try:
-            self.cost.record_tool("wikipedia")
-            wiki = await wikipedia_search(query)
-            if wiki and wiki.raw_content:
-                docs.append((wiki.url, wiki.title, wiki.raw_content))
-        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
-            log.warning("Wikipedia search failed: %r", exc)
-            notes.append("Wikipedia search failed")
-
-        # arXiv: primary sources for ML/retrieval topics.
-        try:
-            self.cost.record_tool("arxiv")
-            for paper in await arxiv_search(query, max_results=2):
-                if paper.raw_content:
-                    docs.append((paper.url, paper.title, paper.raw_content))
-        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
-            log.warning("arXiv search failed: %r", exc)
-            notes.append("arXiv search failed")
-
-        fresh = await self.store.fresh_urls(
-            [url for url, _, _ in docs] + [url for url, _ in to_scrape],
-            settings.refetch_after_days,
-        )
+        with span("store", op="fresh_urls"):
+            fresh = await self.store.fresh_urls(
+                [url for url, _, _ in docs] + [url for url, _ in to_scrape],
+                settings.refetch_after_days,
+            )
         if fresh:
             log.debug("skipping %d recently fetched URLs", len(fresh))
         docs = [d for d in docs if d[0] not in fresh]
         to_scrape = [t for t in to_scrape if t[0] not in fresh]
 
-        # Scrape only the ones Tavily didn't return content for.
+        # Scrape only the ones Tavily didn't return content for, concurrently.
         if to_scrape:
             self.cost.record_tool("scrape")
-            for url, title in to_scrape:
-                page = await scrape_url(url)
+            pages = await scrape_many([url for url, _ in to_scrape])
+            for (_, title), page in zip(to_scrape, pages, strict=True):
                 if page and page.text.strip():
                     docs.append((page.url, page.title or title, page.text))
 
         await self._store_documents(docs)
         return notes
+
+    def _optional_source_deadline(self) -> float | None:
+        """Seconds to wait for Wikipedia or arXiv: bounded when answering live,
+        unbounded in a corpus build, which needs every source it can get."""
+        return settings.optional_source_timeout_s if self.mode == "live" else None
+
+    async def _wikipedia(self, query: str) -> tuple[tuple[str, str, str] | None, str | None]:
+        """Wikipedia's top page as (url, title, text), and a note if the search failed.
+        Reliable and never blocked; also the fallback when Tavily fails."""
+        self.cost.record_tool("wikipedia")
+        try:
+            with span("search", source="wikipedia"):
+                async with asyncio.timeout(self._optional_source_deadline()):
+                    wiki = await wikipedia_search(query)
+        except TimeoutError:
+            log.warning("Wikipedia search took over %.0f s; going on without it",
+                        settings.optional_source_timeout_s)  # fmt: skip
+            return None, "Wikipedia search timed out"
+        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
+            log.warning("Wikipedia search failed: %r", exc)
+            return None, "Wikipedia search failed"
+        if wiki and wiki.raw_content:
+            return (wiki.url, wiki.title, wiki.raw_content), None
+        return None, None
+
+    async def _arxiv(self, query: str) -> tuple[list[tuple[str, str, str]], str | None]:
+        """arXiv papers (primary sources for ML topics), and a note if the search failed."""
+        self.cost.record_tool("arxiv")
+        try:
+            with span("search", source="arxiv"):
+                async with asyncio.timeout(self._optional_source_deadline()):
+                    papers = await arxiv_search(query, max_results=2)
+        except TimeoutError:
+            log.warning("arXiv search took over %.0f s; going on without it",
+                        settings.optional_source_timeout_s)  # fmt: skip
+            return [], "arXiv search timed out"
+        except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
+            log.warning("arXiv search failed: %r", exc)
+            return [], "arXiv search failed"
+        return [(p.url, p.title, p.raw_content) for p in papers if p.raw_content], None
 
     async def _web_search(self, query: str, notes: list[str]) -> list[SearchResult]:
         """Tavily results, or none if Tavily is unavailable.
@@ -224,7 +263,8 @@ class Worker:
             return []
         self.cost.record_tool("tavily_search")
         try:
-            return await tavily_search(query, max_results=5, include_raw=True)
+            with span("search", source="tavily"):
+                return await tavily_search(query, max_results=5, include_raw=True)
         except Exception as exc:  # noqa: BLE001 - fall back to the other sources
             if self.mode == "build":
                 raise SourceUnavailable(f"Tavily search failed: {exc!r}") from exc
@@ -256,24 +296,28 @@ class Worker:
                 text = text[: settings.max_page_chars]
             if not text.strip():
                 continue
-            if await self.store.document_hash(url) == content_hash(text):
-                await self.store.touch_source(url)
-                continue
-            chunks = chunk_text(
-                text,
-                count_tokens=self.embedder.count_tokens,
-                metadata={"url": url, "title": title},
-            )
+            with span("store", op="document_hash"):
+                if await self.store.document_hash(url) == content_hash(text):
+                    await self.store.touch_source(url)
+                    continue
+            with span("chunk", chars=len(text)):
+                chunks = chunk_text(
+                    text,
+                    count_tokens=self.embedder.count_tokens,
+                    metadata={"url": url, "title": title},
+                )
             if not chunks:
                 continue
-            embeddings = await self.embedder.embed_async([c.content for c in chunks])
-            status = await self.store.upsert_document(
-                url=url,
-                title=title,
-                content=text,
-                chunks=chunks,
-                embeddings=embeddings,
-            )
+            with span("embed", kind="documents", chunks=len(chunks)):
+                embeddings = await self.embedder.embed_async([c.content for c in chunks])
+            with span("store", op="upsert", chunks=len(chunks)):
+                status = await self.store.upsert_document(
+                    url=url,
+                    title=title,
+                    content=text,
+                    chunks=chunks,
+                    embeddings=embeddings,
+                )
             log.debug("%s %s (%d chunks)", status, url, len(chunks))
 
     async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> GraderVerdict:
@@ -284,9 +328,10 @@ class Worker:
         context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
         prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         try:
-            return await self.llm.generate_structured(
-                prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
-            )
+            with span("grade"):
+                return await self.llm.generate_structured(
+                    prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
+                )
         except BudgetExceeded:
             raise
         except Exception as exc:  # noqa: BLE001

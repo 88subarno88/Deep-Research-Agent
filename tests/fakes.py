@@ -45,6 +45,10 @@ class FakeLLM(LLMClient):
         super().__init__(provider, model)
         self.replies = list(replies)
         self.calls: list[dict] = []
+        self.preloads = 0
+
+    async def preload(self) -> None:
+        self.preloads += 1
 
     async def generate(
         self,
@@ -92,6 +96,10 @@ class FakeEmbedder:
         self.model_name = "fake-embedder"
         self.max_tokens = 512
         self.embedded: list[str] = []  # every passage embedded, in order
+        self.placed = False
+
+    def place(self) -> None:
+        self.placed = True
 
     def count_tokens(self, text: str) -> int:
         return subword_tokens(text)

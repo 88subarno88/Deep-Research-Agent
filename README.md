@@ -36,12 +36,15 @@ labels yet.
   The 7B writer, not retrieval, is the bottleneck. Hybrid search, the previous
   version of this README's headline win, doesn't beat plain vector search on
   either.
-- **Reranking may buy citation recall, and costs 46% more time.** `rerank`
-  cites a required source about twice as often as `hybrid` (0.14 against 0.07,
-  difference CI [−0.00, +0.15], not significant after correction), and adds
-  23 s per answer.
+- **Reranking may buy citation recall.** `rerank` cites a required source about
+  twice as often as `hybrid` (0.14 against 0.07, difference CI [−0.00, +0.15],
+  not significant after correction). In the benchmark it added 23 s per answer
+  with the cross-encoder on the CPU; on the GPU it now adds under a second.
 - **Retrieval hurts on unanswerable questions:** they score 0.92 without
   retrieval and 0.74–0.78 with it.
+- **Live answers take 41 s instead of 71 s** (median of 10 questions, p90
+  63 s instead of 140 s), found and fixed with per-stage tracing
+  ([details](#cost-and-latency)).
 
 The whole pipeline runs **locally** on one 6 GB laptop GPU, so the agent costs
 nothing in API fees. [What was wrong with the old numbers](#what-was-wrong-with-the-old-numbers)
@@ -135,8 +138,8 @@ Run to run: each run's own mean, run by run.
   questions the intervals are wide, but the direction is the same for every
   retrieval strategy.
 - **Latency.** Retrieval strategies take about 49 s per answer, against 13 s
-  closed book; `rerank` takes 71 s because the cross-encoder runs on the CPU (on
-  the GPU it doesn't fit next to the model).
+  closed book; `rerank` took 71 s because the cross-encoder ran on the CPU. It
+  now runs on the GPU, with the same top 5 ([cost and latency](#cost-and-latency)).
 
 ### Retrieval alone
 
@@ -242,7 +245,9 @@ claude-code/claude-opus-5-5` (the verdicts are in
   from Postgres full-text search, fused with Reciprocal Rank Fusion, top 5);
   `rerank` (`hybrid`'s 20 fused chunks re-scored by `bge-reranker-base`, top 5).
 - **Agent:** `qwen2.5:7b` through Ollama, 12,288-token context, temperature 0.1,
-  on an RTX 4050 with 6 GB; the reranker on the CPU; Ollama's prompt cache in
+  on an RTX 4050 with 6 GB; the reranker on the CPU (it now runs on the GPU in
+  half precision, with the same top 5 for all 254 labelled sub-questions);
+  Ollama's prompt cache in
   RAM turned off (it filled the 16 GB of RAM and the kernel killed Ollama).
 - **Runs:** 3 per strategy, made in turn (all four strategies, then again), from
   a clean tree at commit `2b91b2a`. None of the 936 answers was an error. The
@@ -449,7 +454,7 @@ deep-research-agent/
 ├── src/
 │   ├── config.py              # all settings in one place (models, keys, knobs)
 │   ├── orchestrator.py        # the "brain": plan → run workers → synthesize
-│   ├── observability.py       # cost tracking, timing, per-query budget
+│   ├── observability.py       # cost tracking, per-stage spans, per-query budget
 │   │
 │   ├── models/
 │   │   ├── llm.py             # LLMClient: one model ("ollama/qwen2.5:7b"), any provider
@@ -459,7 +464,8 @@ deep-research-agent/
 │   │   ├── schema.py          # Pydantic model -> a JSON schema every API accepts
 │   │   ├── tokens.py          # prompt-size estimate
 │   │   ├── pricing.py         # USD per call, from list prices
-│   │   └── embeddings.py      # local sentence-transformers embedder
+│   │   ├── embeddings.py      # local sentence-transformers embedder
+│   │   └── gpu.py             # sharing one GPU with the LLM: half precision, one call at a time
 │   │
 │   ├── agents/
 │   │   ├── planner.py         # question → sub-questions + dependency graph
@@ -493,13 +499,15 @@ deep-research-agent/
 │   ├── run_eval.py            # generate + judge in one command
 │   ├── build_corpus.py        # fetch every question's pages once, then pg_dump
 │   ├── corpus.py              # restore and verify a frozen corpus
+│   ├── timing.py              # seconds per stage, latency p50/p90, across runs
+│   ├── reranker_bench.py      # reranker speed and quality: CPU vs GPU, bge vs MiniLM
 │   ├── runs/                  # raw run outputs (gitignored)
 │   └── results/               # judged results of benchmark v1; legacy/ holds the old ones
 │
 ├── corpus/                    # frozen corpus manifests + saved plans (dumps on request)
 │
 ├── app/
-│   └── streamlit_app.py       # simple UI to watch the agent + see eval results
+│   └── streamlit_app.py       # the agent, benchmark results, time and cost per stage
 │
 ├── tests/
 │   ├── fakes.py               # offline stand-ins: LLM, embedder, memory store
@@ -643,6 +651,21 @@ instead (headless `claude -p`, with no tools, settings or project files).
 ```bash
 streamlit run app/streamlit_app.py
 ```
+"Ask a question" shows the report, its sources and the seconds each stage took;
+"Time and cost" compares saved runs stage by stage.
+
+**8. Optional — see where the time goes.** Each question is one OpenTelemetry
+trace, with a span per stage: plan, search, scrape, chunk, embed, store,
+retrieve, rerank, grade and synthesize. Every row `evals.generate` writes holds
+the seconds per stage and the trace id. A stage's time is wall-clock: workers
+run in parallel, so overlapping spans count once. To compare runs:
+```bash
+python -m evals.timing <run_id> [<run_id> ...]   # median and mean per stage, p50/p90
+```
+To look at the traces themselves, install the `obs` extra (`uv sync --extra obs`)
+and set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (spans go to Langfuse's
+OTLP endpoint), or `OTEL_EXPORTER_OTLP_ENDPOINT` for any OpenTelemetry collector.
+Without them nothing leaves the machine.
 
 ### Development
 
@@ -720,8 +743,9 @@ noise. My reading:
 
 The one thing reranking may have bought is **citation recall** (0.07 → 0.14):
 when a required source is in front of the writer, it gets cited more often.
-That difference isn't significant after correcting for 19 tests, and it costs
-23 s per answer with the cross-encoder on the CPU.
+That difference isn't significant after correcting for 19 tests. It cost 23 s
+per answer with the cross-encoder on the CPU, and costs under a second on the
+GPU.
 
 **Retrieval made unanswerable questions worse.** Without retrieval the model
 handled them well (0.92); with passages on a nearby topic in front of it, it
@@ -731,10 +755,51 @@ are wide, but all three strategies show it.
 ## Cost and latency
 
 The agent runs entirely on a local model, so it costs nothing in API fees. The
-price is time: about 13 s per closed-book answer, 49 s with retrieval and 71 s
-with the CPU reranker, on a 6 GB laptop GPU. The judge, Claude Haiku, runs
-through a Claude Code subscription; judging all 936 answers took about
-5 hours.
+price is time. In the benchmark (frozen corpus, cross-encoder on the CPU)
+answers took about 13 s closed book, 49 s with retrieval and 71 s with
+reranking. The judge, Claude Haiku, runs through a Claude Code subscription;
+judging all 936 answers took about 5 hours.
+
+Each question is traced stage by stage with OpenTelemetry spans
+(`python -m evals.timing`). The traces showed where live answers spent their
+time, and led to four changes:
+
+- **The reranker on the GPU, in half precision**: 0.12 s per 20 passages
+  instead of ~7 s on the CPU, with the same top 5 for all 254 labelled
+  sub-questions (`evals/reranker_bench.py`). The smaller `ms-marco-MiniLM-L-6-v2`
+  was faster still (0.03 s on the GPU) but measurably worse (nDCG@5 0.80
+  against 0.83).
+- **Sources searched at once**: Tavily, Wikipedia and arXiv in parallel, pages
+  scraped concurrently, and in live use at most 20 s for Wikipedia or arXiv
+  (a struggling arXiv once held a question's searches for 3.5 minutes).
+- **One 6 GB GPU shared by three models**: the embedder in half precision too,
+  and one GPU call at a time. Two at once ran out of memory beside the 7B model.
+- **The local model loaded first.** Loaded after the embedder and reranker,
+  Ollama gave it less of the GPU, and it generated about 30% slower, which
+  cancelled out the reranker's gain.
+
+Live runs, strategy `rerank`, the first 10 questions one at a time, each
+version on a fresh empty memory, run back to back. Median seconds per question;
+a stage's time is wall-clock, so work done in parallel counts once:
+
+| Stage | Before | After |
+|---|---|---|
+| plan | 5.1 | 4.7 |
+| search | 9.2 | 4.2 |
+| embed | 0.8 | 0.4 |
+| rerank | 23.0 | 0.4 |
+| grade | 6.1 | 4.4 |
+| synthesize | 25.7 | 22.3 |
+| **latency p50** | **70.6** | **41.3** |
+| **latency p90** | **139.5** | **63.2** |
+
+Scrape, chunk, store and retrieve take under 1.5 s each in both. The two runs
+did the same work: 35 and 34 sub-questions, 6 and 5 corrective retries, about
+8,100 tokens per question, and no failed search or sub-question in either (the
+timing table counts both, after earlier runs were quietly degraded by a GPU
+out-of-memory error and by an exhausted search quota). Ten questions are a small
+sample and live search times vary with the services: the rerank, search and
+embed changes are larger than that variation; the 3 s in synthesis isn't.
 
 ## Limitations (being honest)
 
@@ -778,9 +843,14 @@ A few things that were real work beyond the core RAG logic:
 - **Graceful degradation where it belongs**: in live use, a blocked scrape or
   an exhausted search quota falls back to other sources instead of failing the
   question.
-- **Local-inference tuning**: fitting a 7B model with a 12k context on 6 GB of
-  VRAM, keeping the reranker on the CPU, and turning off a RAM prompt cache
-  that grew until the kernel killed Ollama.
+- **Local-inference tuning**: fitting a 7B model with a 12k context, the
+  embedder and the reranker on one 6 GB GPU (half precision, one call at a
+  time, the LLM loaded first), and turning off a RAM prompt cache that grew
+  until the kernel killed Ollama.
+- **Measuring speed without fooling yourself**: per-stage traces; before and
+  after run back to back on fresh memory; and failed sub-questions and failed
+  searches counted next to the timings, because twice a run that looked
+  valid had quietly done different work.
 
 ## Conclusion
 

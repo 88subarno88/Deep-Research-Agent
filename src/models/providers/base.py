@@ -54,6 +54,9 @@ class Provider(ABC):
     async def aclose(self) -> None:  # noqa: B027 - an adapter may hold nothing to close
         """Release connections; the next call opens new ones."""
 
+    async def preload(self) -> None:  # noqa: B027 - only a local model has anything to load
+        """Load the model now, if it runs locally (see OllamaProvider)."""
+
 
 # Rate limits and server errors are worth retrying; anything else (a bad
 # request, a wrong key) fails the same way every time. A refused connection

@@ -6,11 +6,13 @@ annotated-doc==0.0.7
     # via typer
 annotated-types==0.8.0
     # via pydantic
+anthropic==2.17.0
+    # via deep-research-agent
 anyio==4.16.0
     # via
+    #   anthropic
     #   httpx
     #   httpx2
-    #   langfuse
     #   starlette
     #   streamlit
 asyncpg==0.32.0
@@ -19,8 +21,6 @@ attrs==26.1.0
     # via
     #   jsonschema
     #   referencing
-backoff==2.2.1
-    # via langfuse
 beautifulsoup4==4.15.0
     # via deep-research-agent
 certifi==2026.11.20
@@ -49,6 +49,8 @@ cuda-pathfinder==1.9.1 ; python_full_version < '3.15' and sys_platform == 'linux
     # via cuda-bindings
 cuda-toolkit==13.2.2 ; sys_platform == 'linux'
     # via torch
+docstring-parser==0.18.0
+    # via anthropic
 filelock==4.3.2
     # via
     #   huggingface-hub
@@ -57,6 +59,8 @@ fsspec==2026.9.0
     # via
     #   huggingface-hub
     #   torch
+googleapis-common-protos==1.76.0
+    # via opentelemetry-exporter-otlp-proto-http
 h11==0.16.0
     # via
     #   httpcore
@@ -69,11 +73,11 @@ httpcore==1.0.9
 httpcore2==2.17.1 ; sys_platform != 'emscripten'
     # via httpx2
 httpx==0.29.0
-    # via
-    #   deep-research-agent
-    #   langfuse
+    # via deep-research-agent
 httpx2==2.17.1
-    # via huggingface-hub
+    # via
+    #   anthropic
+    #   huggingface-hub
 httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
     # via httpx2
 huggingface-hub==2.5.0
@@ -87,7 +91,6 @@ idna==3.20
     #   anyio
     #   httpx
     #   httpx2
-    #   langfuse
     #   requests
 itsdangerous==2.2.0
     # via streamlit
@@ -96,6 +99,8 @@ jinja2==3.1.6
     #   altair
     #   pydeck
     #   torch
+jiter==0.19.0
+    # via anthropic
 joblib==1.6.0
     # via scikit-learn
 jsonschema==4.26.0
@@ -104,8 +109,6 @@ jsonschema-specifications==2025.9.1
     # via jsonschema
 kernels==0.19.1
     # via transformers
-langfuse==2.60.10
-    # via deep-research-agent
 markdown-it-py==4.3.0
     # via rich
 markupsafe==3.0.4
@@ -181,12 +184,38 @@ nvidia-nvshmem-cu13==3.7.2 ; sys_platform == 'linux'
     # via torch
 nvidia-nvtx==13.2.86 ; (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux'
     # via cuda-toolkit
+opentelemetry-api==1.46.1
+    # via
+    #   anthropic
+    #   deep-research-agent
+    #   opentelemetry-exporter-http-transport
+    #   opentelemetry-exporter-otlp-proto-http
+    #   opentelemetry-sdk
+    #   opentelemetry-semantic-conventions
+opentelemetry-exporter-http-transport==0.67b1
+    # via opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-common==0.67b1
+    # via opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-proto-common==1.46.1
+    # via opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-proto-http==1.46.1
+    # via deep-research-agent
+opentelemetry-proto==1.46.1
+    # via
+    #   opentelemetry-exporter-otlp-proto-common
+    #   opentelemetry-exporter-otlp-proto-http
+opentelemetry-sdk==1.46.1
+    # via
+    #   deep-research-agent
+    #   opentelemetry-exporter-otlp-common
+    #   opentelemetry-exporter-otlp-proto-http
+opentelemetry-semantic-conventions==0.67b1
+    # via opentelemetry-sdk
 packaging==24.2
     # via
     #   altair
     #   huggingface-hub
     #   kernels
-    #   langfuse
     #   streamlit
     #   transformers
 pandas==3.1.2
@@ -198,13 +227,16 @@ pillow==13.0.0
     #   reportlab
     #   streamlit
 protobuf==7.36.2
-    # via streamlit
+    # via
+    #   googleapis-common-protos
+    #   opentelemetry-proto
+    #   streamlit
 pyarrow==26.0.1
     # via streamlit
 pydantic==2.14.4
     # via
+    #   anthropic
     #   deep-research-agent
-    #   langfuse
     #   pydantic-settings
     #   typer
 pydantic-core==2.50.5
@@ -236,7 +268,8 @@ reportlab==5.1.3
     # via deep-research-agent
 requests==2.34.2
     # via
-    #   langfuse
+    #   opentelemetry-exporter-http-transport
+    #   opentelemetry-exporter-otlp-proto-http
     #   streamlit
 rich==15.0.0
     # via typer
@@ -262,6 +295,8 @@ setuptools==84.2.1
     # via torch
 shellingham==1.5.4
     # via typer
+sniffio==1.3.1
+    # via anthropic
 soupsieve==2.10 ; python_full_version < '3.11.5'
     # via beautifulsoup4
 soupsieve==4.1.4 ; python_full_version >= '3.11.5'
@@ -300,10 +335,15 @@ typer==0.29.3
 typing-extensions==4.16.0
     # via
     #   altair
+    #   anthropic
     #   anyio
     #   beautifulsoup4
     #   httpx2
     #   huggingface-hub
+    #   opentelemetry-api
+    #   opentelemetry-exporter-otlp-proto-http
+    #   opentelemetry-sdk
+    #   opentelemetry-semantic-conventions
     #   pydantic
     #   pydantic-core
     #   pydantic-settings
@@ -329,5 +369,3 @@ watchdog==7.1.1 ; sys_platform != 'darwin'
     # via streamlit
 websockets==17.4
     # via streamlit
-wrapt==1.17.3
-    # via langfuse

@@ -18,6 +18,21 @@ class OllamaProvider(HTTPProvider):
     def context_window(self) -> int:
         return settings.ollama_num_ctx
 
+    async def preload(self) -> None:
+        """Load the model into Ollama now, with the context every call uses.
+
+        Called at setup, before the embedder and reranker go on the GPU: a
+        model Ollama loads into a GPU this process already uses gets less of
+        it and generates ~35% slower here (16-18 against 23-25 tokens/s on
+        a 6 GB card), more than the GPU reranker saves. A request with no
+        prompt loads the model and returns.
+        """
+        await self.post_json(
+            f"{settings.ollama_base_url}/api/generate",
+            {"model": self.model, "options": {"num_ctx": settings.ollama_num_ctx}},
+            timeout=300,
+        )
+
     async def complete(self, request: Request) -> LLMResponse:
         messages = []
         if request.system:

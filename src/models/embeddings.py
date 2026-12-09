@@ -3,7 +3,9 @@ Embedding client.
 
 A local sentence-transformers model: no cost, no rate limits, and
 deterministic. Embeddings are L2-normalised, so cosine similarity equals the dot
-product. Encoding is CPU/GPU-bound, so the async methods run it in a thread.
+product. Encoding is CPU/GPU-bound, so the async methods run it in a thread. On
+a GPU it runs in half precision and shares the GPU with the reranker (see
+src/models/gpu.py).
 
 Passages and queries are embedded differently. BGE models are trained with an
 instruction in front of short retrieval queries (`embedding_query_prefix`);
@@ -19,9 +21,11 @@ tokenizer (count_tokens). all-MiniLM-L6-v2, the previous default, read only
 from __future__ import annotations
 
 import asyncio
+import threading
 from functools import lru_cache
 
 from src.config import settings
+from src.models.gpu import EMBED_BATCH, on_gpu, resolve_device, run_on
 
 
 @lru_cache(maxsize=1)
@@ -30,7 +34,11 @@ def _load_model(model_name: str):
     # torch/transformers import cost when you actually embed something.
     from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(model_name)
+    # On the CPU first; EmbeddingClient.place moves it to its device.
+    return SentenceTransformer(model_name, device="cpu")
+
+
+_place_lock = threading.Lock()
 
 
 def _token_counter(hf_tokenizer):
@@ -59,6 +67,7 @@ class EmbeddingClient:
         self.query_prefix = (
             settings.embedding_query_prefix if query_prefix is None else query_prefix
         )
+        self.device = resolve_device(settings.embedding_device)
         self._model = _load_model(self.model_name)
         self.dim = self._model.get_embedding_dimension()
 
@@ -80,13 +89,34 @@ class EmbeddingClient:
             )
         check_chunk_size(settings.chunk_size_tokens, self.max_tokens, self.model_name)
 
+    def place(self) -> None:
+        """Move the model to its device, in half precision on a GPU; once.
+
+        Not done at construction: the orchestrator first lets a local LLM
+        load, so it gets the GPU memory it needs (src/models/gpu.py).
+        """
+        if not on_gpu(self.device):
+            return
+        with _place_lock:  # the model is shared; move it only once
+            if self._model.device.type != "cuda":
+                self._model.to(self.device)
+                self._model.half()
+
     def count_tokens(self, text: str) -> int:
         """Tokens the model sees for `text`, excluding special tokens."""
         return len(self._counter.encode(text, add_special_tokens=False).ids)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         """Embed passages (chunks); no prefix."""
-        vecs = self._model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
+        self.place()  # a no-op once placed; callers without setup() get it here
+        vecs = run_on(
+            self.device,
+            self._model.encode,
+            texts,
+            batch_size=EMBED_BATCH,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
         return [v.tolist() for v in vecs]
 
     def embed_query(self, text: str) -> list[float]:

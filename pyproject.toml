@@ -9,6 +9,8 @@ dependencies = [
     "asyncpg>=0.29",
     "beautifulsoup4>=4.12",
     "httpx>=0.27",
+    "opentelemetry-api>=1.30",
+    "opentelemetry-sdk>=1.30",
     "pgvector>=0.3.0",
     "pydantic>=2.6",
     "pydantic-settings>=2.2",
@@ -21,9 +23,10 @@ ui = [
     "reportlab>=4.0",
     "streamlit>=1.33",
 ]
-# Optional tracing. The current code uses the Langfuse v2 API.
+# Optional export of the run's spans over OTLP/HTTP: to Langfuse (set its
+# keys) or any OpenTelemetry collector (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT).
 obs = [
-    "langfuse>=2.0,<3",
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
 ]
 
 [dependency-groups]

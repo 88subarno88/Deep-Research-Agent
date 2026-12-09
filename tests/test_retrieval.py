@@ -85,7 +85,7 @@ async def test_hybrid_strategy_uses_both_arms(fake_store, fake_embedder):
 class FakeCrossEncoder:
     """Scores a passage by how often it says "fusion"."""
 
-    def predict(self, pairs):
+    def predict(self, pairs, batch_size=32):
         return [text.count("fusion") for _, text in pairs]
 
 
@@ -114,7 +114,7 @@ async def test_rerank_orders_the_shortlist_by_cross_encoder_score(
 
     assert [c.content for c in result.chunks] == [texts[1], texts[2], texts[0]]
     assert [c.score for c in result.chunks] == [3.0, 2.0, 1.0]
-    assert reranker == [(settings.reranker_model, "cpu")]  # CPU by default
+    assert reranker == [(settings.reranker_model, retrieval.reranker_device())]
 
 
 async def test_a_reranker_that_cant_load_is_an_error_not_hybrid(
@@ -141,3 +141,68 @@ async def test_a_reranker_that_cant_load_is_an_error_not_hybrid(
     )
     with pytest.raises(retrieval.RerankerUnavailable):
         await orch.setup()  # before the first question
+
+
+async def test_the_reranker_loads_at_setup_without_blocking_the_loop(
+    fake_store, fake_embedder, monkeypatch
+):
+    import asyncio
+    import time
+
+    from src.orchestrator import Orchestrator
+    from tests.fakes import FakeLLM
+
+    def slow_load(model_name, device):
+        time.sleep(0.3)  # a model load holds the thread, not the loop
+        return FakeCrossEncoder()
+
+    monkeypatch.setattr(retrieval, "_load_reranker", slow_load)
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.02)
+            ticks += 1
+
+    orch = Orchestrator(fake_store, retrieval_strategy="rerank", embedder=fake_embedder,
+                        llm=FakeLLM("x"))  # fmt: skip
+    task = asyncio.create_task(ticker())
+    await orch.setup()
+    task.cancel()
+    assert ticks >= 5  # the loop kept running while the model loaded
+
+
+def test_auto_puts_the_reranker_on_the_gpu_only_if_there_is_one(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setattr(settings, "reranker_device", "auto")
+    for available, device in ((True, "cuda"), (False, "cpu")):
+        cuda = types.SimpleNamespace(is_available=lambda a=available: a)
+        monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=cuda))
+        assert retrieval.reranker_device() == device
+    monkeypatch.setattr(settings, "reranker_device", "cpu")
+    assert retrieval.reranker_device() == "cpu"
+
+
+async def test_setup_loads_the_llm_before_the_gpu_models(fake_store, fake_embedder, monkeypatch):
+    # Loaded after the embedder and reranker, qwen got less of the GPU and
+    # generated ~35% slower, more than the GPU reranker saved.
+    from src.orchestrator import Orchestrator
+    from tests.fakes import FakeLLM
+
+    events: list[str] = []
+    llm = FakeLLM("x")
+
+    async def preload():
+        events.append("llm")
+
+    monkeypatch.setattr(llm, "preload", preload)
+    monkeypatch.setattr(fake_embedder, "place", lambda: events.append("embedder"))
+    monkeypatch.setattr(
+        retrieval, "_load_reranker", lambda *a: events.append("reranker") or FakeCrossEncoder()
+    )
+    orch = Orchestrator(fake_store, retrieval_strategy="rerank", embedder=fake_embedder, llm=llm)
+    await orch.setup()
+    assert events == ["llm", "embedder", "reranker"]

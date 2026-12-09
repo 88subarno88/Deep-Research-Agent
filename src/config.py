@@ -69,10 +69,15 @@ class Settings(BaseSettings):
 
     # Cross-encoder reranker for the `rerank` strategy, loaded once at setup.
     reranker_model: str = "BAAI/bge-reranker-base"
-    # On a 6 GB GPU, Ollama's qwen2.5:7b leaves no room for it: loading it on
-    # cuda ran out of memory. CPU is slower (~7 s per 20 passages vs 0.4 s)
-    # but can't starve the LLM. Use "cuda" when the GPU has room.
-    reranker_device: str = "cpu"
+    # "auto" is the GPU when there is one, else the CPU. On the GPU it runs in
+    # half precision: 0.12 s per 20 passages against ~7 s on the CPU, with the
+    # same top 5 on all 254 labelled sub-questions (evals/reranker_bench.py).
+    # With the embedder it needs ~0.7 GB, which fits beside qwen2.5:7b on a
+    # 6 GB card one pass at a time (src/models/gpu.py). Set "cpu" if the GPU
+    # is full.
+    reranker_device: str = "auto"
+    # Where the embedder runs, chosen the same way (half precision on a GPU).
+    embedding_device: str = "auto"
 
     # RAG knobs
     chunk_size_tokens: int = 500
@@ -82,6 +87,8 @@ class Settings(BaseSettings):
     max_page_chars: int = 200_000
     # Don't re-read a URL stored within this many days.
     refetch_after_days: float = 7.0
+    # Pages one worker scrapes at once (Tavily returns most pages' text itself).
+    scrape_concurrency: int = 5
     retrieval_k: int = 5
     overfetch_k: int = 20
     rrf_k: int = 60
@@ -94,6 +101,11 @@ class Settings(BaseSettings):
 
     max_subquestions: int = 6
     max_corrective_retries: int = 1
+    # In live use, how long a worker waits for Wikipedia or arXiv before going
+    # on without it. A busy arXiv (429s, retried after 10 and 30 s, and 20 s
+    # read timeouts) once held searches for up to 3.5 min. Corpus builds wait
+    # as long as it takes.
+    optional_source_timeout_s: float = 20.0
 
     # How many agent runs in flight at once during eval
     eval_concurrency: int = 2

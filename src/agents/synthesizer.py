@@ -22,7 +22,7 @@ from pathlib import Path
 from src.config import settings
 from src.memory.store import Retrieved
 from src.models.llm import LLMClient, estimate_tokens
-from src.observability import CostTracker, trace
+from src.observability import CostTracker, traced
 
 log = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ def prompt_budget(llm: LLMClient) -> int:
     )
 
 
-@trace("synthesizer")
+@traced("synthesize")
 async def synthesize(query: str, worker_results, llm: LLMClient, cost: CostTracker) -> Report:
     chunks = _unique_chunks(worker_results)
     kept, dropped = fit_chunks(query, chunks, prompt_budget(llm))

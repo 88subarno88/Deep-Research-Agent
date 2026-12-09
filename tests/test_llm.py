@@ -173,6 +173,13 @@ async def test_every_ollama_call_sets_num_ctx(ollama_requests, monkeypatch):
     assert client.context_window == 12288
 
 
+async def test_preload_loads_the_ollama_model_with_the_same_context(ollama_requests, monkeypatch):
+    # A different num_ctx would make Ollama reload the model on the first call.
+    monkeypatch.setattr(settings, "ollama_num_ctx", 12288)
+    await LLMClient(provider="ollama", model="qwen2.5:7b").preload()
+    assert ollama_requests == [{"model": "qwen2.5:7b", "options": {"num_ctx": 12288}}]
+
+
 async def test_oversized_prompts_are_flagged(ollama_requests, monkeypatch, caplog):
     monkeypatch.setattr(settings, "ollama_num_ctx", 1000)
     await LLMClient(provider="ollama").generate("word " * 2000)

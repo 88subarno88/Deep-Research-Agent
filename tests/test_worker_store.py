@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -144,13 +145,13 @@ class FakeTools:
             raise self.arxiv_error
         return self.arxiv
 
-    async def scrape_url(self, url):
-        self.scraped.append(url)
-        return ScrapedPage(url=url, title="Scraped", text=f"Scraped text of {url}.")
+    async def scrape_many(self, urls):
+        self.scraped.extend(urls)
+        return [ScrapedPage(url=u, title="Scraped", text=f"Scraped text of {u}.") for u in urls]
 
 
 def _install(monkeypatch, fake: FakeTools) -> FakeTools:
-    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many"):
         monkeypatch.setattr(worker_module, name, getattr(fake, name))
     monkeypatch.setattr(settings, "tavily_api_key", "test-key")
     return fake
@@ -273,7 +274,7 @@ class ExplodingTools:
     """Every web tool fails the test if called."""
 
     def __init__(self, monkeypatch):
-        for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_url"):
+        for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many"):
             monkeypatch.setattr(worker_module, name, self._forbidden(name))
 
     @staticmethod
@@ -347,3 +348,73 @@ async def test_an_insufficient_grade_retries_with_the_rewritten_query(
     result = await _mode_worker(fake_store, fake_embedder, "build", grader).run("bm25")
     assert result.queries == ["bm25", second_query] and result.retries == 1
     assert len(grader.calls) == 2 and grader.calls[0]["schema"] is not None
+
+
+async def test_the_three_sources_are_searched_at_once(worker, fake_store, monkeypatch):
+    running, most = 0, 0
+
+    def slow(result):
+        async def search(*args, **kwargs):
+            nonlocal running, most
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.05)
+            running -= 1
+            return result
+
+        return search
+
+    monkeypatch.setattr(settings, "tavily_api_key", "test-key")
+    monkeypatch.setattr(worker_module, "tavily_search", slow([]))
+    monkeypatch.setattr(worker_module, "wikipedia_search", slow(None))
+    monkeypatch.setattr(worker_module, "arxiv_search", slow([]))
+    await worker._fetch_and_store("query")
+    assert most == 3
+
+
+async def test_source_notes_keep_their_order_when_all_fail(worker, monkeypatch):
+    fake = _install(monkeypatch, FakeTools([]))
+    fake.tavily_error = fake.wikipedia_error = fake.arxiv_error = RuntimeError("down")
+    notes = await worker._fetch_and_store("query")
+    assert notes == [
+        "Tavily failed: Wikipedia and arXiv only",
+        "Wikipedia search failed",
+        "arXiv search failed",
+    ]
+
+
+def _hanging_sources(monkeypatch, delay):
+    paper = SearchResult("https://arxiv.org/abs/1", "Paper", "", raw_content="An abstract.")
+
+    async def slow_wikipedia(query):
+        await asyncio.sleep(delay)
+        return None
+
+    async def slow_arxiv(query, max_results):
+        await asyncio.sleep(delay)
+        return [paper]
+
+    fake = _install(monkeypatch, FakeTools(
+        [SearchResult("https://web.example", "Web", "", raw_content="A web page.")]
+    ))  # fmt: skip
+    monkeypatch.setattr(worker_module, "wikipedia_search", slow_wikipedia)
+    monkeypatch.setattr(worker_module, "arxiv_search", slow_arxiv)
+    return fake
+
+
+async def test_live_answers_dont_wait_for_a_stuck_optional_source(worker, fake_store, monkeypatch):
+    # Regression: a busy arXiv (429 retries, read timeouts) held one
+    # question's searches for 3.5 minutes.
+    monkeypatch.setattr(settings, "optional_source_timeout_s", 0.05)
+    _hanging_sources(monkeypatch, delay=10)
+    notes = await asyncio.wait_for(worker._fetch_and_store("query"), timeout=2)
+    assert notes == ["Wikipedia search timed out", "arXiv search timed out"]
+    assert "https://web.example" in fake_store.sources  # Tavily's page is still stored
+
+
+async def test_a_corpus_build_waits_for_slow_sources(fake_store, fake_embedder, monkeypatch):
+    monkeypatch.setattr(settings, "optional_source_timeout_s", 0.01)
+    _hanging_sources(monkeypatch, delay=0.1)
+    notes = await _mode_worker(fake_store, fake_embedder, "build")._fetch_and_store("query")
+    assert notes == []
+    assert "https://arxiv.org/abs/1" in fake_store.sources

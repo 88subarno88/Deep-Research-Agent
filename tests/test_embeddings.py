@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import types
+
 import pytest
 
 from src.config import settings
@@ -23,11 +25,21 @@ class StubModel:
         self.max_seq_length = max_seq_length
         self.tokenizer = StubTokenizer()
         self.encoded: list[str] = []
+        self.device = types.SimpleNamespace(type="cpu")
+        self.halved = False
+
+    def to(self, device):
+        self.device = types.SimpleNamespace(type=device.split(":")[0])
+        return self
+
+    def half(self):
+        self.halved = True
+        return self
 
     def get_embedding_dimension(self) -> int:
         return self.dim
 
-    def encode(self, texts, normalize_embeddings, show_progress_bar):
+    def encode(self, texts, batch_size, normalize_embeddings, show_progress_bar):
         assert normalize_embeddings
         self.encoded.extend(texts)
         return [_Vec([float(len(t))]) for t in texts]
@@ -119,3 +131,24 @@ async def test_fake_store_refuses_a_second_model_once_it_has_chunks(fake_store):
     fake_store.chunks.append({"id": 1})
     with pytest.raises(EmbeddingModelMismatch, match="memory holds vectors from b"):
         await fake_store.check_embedding_model("a")
+
+
+def test_the_model_waits_on_the_cpu_until_placed(stub_model, monkeypatch):
+    # Loaded before a local LLM, it would squeeze the LLM out of the GPU.
+    monkeypatch.setattr(settings, "embedding_device", "cuda")
+    client = EmbeddingClient("m")
+    assert stub_model.device.type == "cpu"
+    client.place()
+    assert stub_model.device.type == "cuda" and stub_model.halved
+
+
+def test_embedding_places_the_model_if_setup_did_not(stub_model, monkeypatch):
+    monkeypatch.setattr(settings, "embedding_device", "cuda")
+    EmbeddingClient("m").embed(["text"])
+    assert stub_model.device.type == "cuda"
+
+
+def test_a_cpu_model_stays_in_full_precision(stub_model, monkeypatch):
+    monkeypatch.setattr(settings, "embedding_device", "cpu")
+    EmbeddingClient("m").place()
+    assert stub_model.device.type == "cpu" and not stub_model.halved

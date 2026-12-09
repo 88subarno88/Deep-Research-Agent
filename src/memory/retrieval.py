@@ -25,6 +25,8 @@ from functools import lru_cache
 from src.config import settings
 from src.memory.store import MemoryStore, Retrieved
 from src.models.embeddings import EmbeddingClient
+from src.models.gpu import RERANK_BATCH, model_kwargs, resolve_device, run_on
+from src.observability import span
 
 RETRIEVAL_STRATEGIES = ("dense_only", "hybrid", "rerank")
 
@@ -53,11 +55,17 @@ class RerankerUnavailable(RuntimeError):
     """The cross-encoder couldn't be loaded, so `rerank` can't run."""
 
 
+def reranker_device() -> str:
+    """The configured device, with "auto" resolved: the GPU if there is one."""
+    return resolve_device(settings.reranker_device)
+
+
 @lru_cache(maxsize=1)
 def _load_reranker(model_name: str, device: str):
+    """The cross-encoder; in half precision on a GPU (same rankings, half the memory)."""
     from sentence_transformers import CrossEncoder
 
-    return CrossEncoder(model_name, device=device)
+    return CrossEncoder(model_name, device=device, model_kwargs=model_kwargs(device))
 
 
 def load_reranker():
@@ -67,11 +75,12 @@ def load_reranker():
     did when loading on a full GPU failed) would make the benchmark compare
     hybrid with itself.
     """
+    device = reranker_device()
     try:
-        return _load_reranker(settings.reranker_model, settings.reranker_device)
+        return _load_reranker(settings.reranker_model, device)
     except Exception as exc:
         raise RerankerUnavailable(
-            f"can't load reranker {settings.reranker_model} on {settings.reranker_device}: "
+            f"can't load reranker {settings.reranker_model} on {device}: "
             f"{exc!r}. If the GPU is full, set RERANKER_DEVICE=cpu."
         ) from exc
 
@@ -86,17 +95,19 @@ class Retriever:
             raise ValueError(
                 f"unknown retrieval strategy {strategy!r}; expected one of {RETRIEVAL_STRATEGIES}"
             )
-        if strategy == "dense_only":
+        with span("embed", kind="query"):
             qvec = await self.embedder.embed_query_async(query)
-            chunks = await self.store.dense_search(qvec, settings.retrieval_k)
+        if strategy == "dense_only":
+            with span("retrieve", strategy=strategy):
+                chunks = await self.store.dense_search(qvec, settings.retrieval_k)
             return RetrievalResult(chunks, "dense_only")
 
         # hybrid + rerank both start by over-fetching from both arms in parallel.
-        qvec = await self.embedder.embed_query_async(query)
-        dense, sparse = await asyncio.gather(
-            self.store.dense_search(qvec, settings.overfetch_k),
-            self.store.keyword_search(query, settings.overfetch_k),
-        )
+        with span("retrieve", strategy=strategy):
+            dense, sparse = await asyncio.gather(
+                self.store.dense_search(qvec, settings.overfetch_k),
+                self.store.keyword_search(query, settings.overfetch_k),
+            )
         fused = _rrf_fuse(dense, sparse, k=settings.rrf_k)
 
         if strategy == "hybrid":
@@ -109,9 +120,12 @@ class Retriever:
     async def _rerank(self, query: str, candidates: list[Retrieved]) -> list[Retrieved]:
         if not candidates:
             return candidates
-        model = load_reranker()
+        model = await asyncio.to_thread(load_reranker)  # cached after the first load
         pairs = [(query, c.content) for c in candidates]
-        scores = await asyncio.to_thread(model.predict, pairs)
+        with span("rerank", candidates=len(pairs)):
+            scores = await asyncio.to_thread(
+                run_on, reranker_device(), model.predict, pairs, batch_size=RERANK_BATCH
+            )
         for c, s in zip(candidates, scores, strict=True):
             c.score = float(s)
         return sorted(candidates, key=lambda c: c.score, reverse=True)
