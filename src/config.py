@@ -71,10 +71,13 @@ class Settings(BaseSettings):
     reranker_model: str = "BAAI/bge-reranker-base"
     # "auto" is the GPU when there is one, else the CPU. On the GPU it runs in
     # half precision: 0.12 s per 20 passages against ~7 s on the CPU, with the
-    # same top 5 on all 254 labelled sub-questions (evals/reranker_bench.py),
-    # in ~0.7 GB, which fits beside qwen2.5:7b on a 6 GB card (full precision
-    # didn't). Set "cpu" if the GPU is full.
+    # same top 5 on all 254 labelled sub-questions (evals/reranker_bench.py).
+    # With the embedder it needs ~0.7 GB, which fits beside qwen2.5:7b on a
+    # 6 GB card one pass at a time (src/models/gpu.py). Set "cpu" if the GPU
+    # is full.
     reranker_device: str = "auto"
+    # Where the embedder runs, chosen the same way (half precision on a GPU).
+    embedding_device: str = "auto"
 
     # RAG knobs
     chunk_size_tokens: int = 500

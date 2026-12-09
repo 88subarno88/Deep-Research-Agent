@@ -19,13 +19,13 @@ Why each matters:
 from __future__ import annotations
 
 import asyncio
-import threading
 from dataclasses import dataclass
 from functools import lru_cache
 
 from src.config import settings
 from src.memory.store import MemoryStore, Retrieved
 from src.models.embeddings import EmbeddingClient
+from src.models.gpu import RERANK_BATCH, model_kwargs, resolve_device, run_on
 from src.observability import span
 
 RETRIEVAL_STRATEGIES = ("dense_only", "hybrid", "rerank")
@@ -57,13 +57,7 @@ class RerankerUnavailable(RuntimeError):
 
 def reranker_device() -> str:
     """The configured device, with "auto" resolved: the GPU if there is one."""
-    if settings.reranker_device != "auto":
-        return settings.reranker_device
-    try:
-        import torch
-    except ImportError:  # no ML stack (CI); a real load would fail anyway
-        return "cpu"
-    return "cuda" if torch.cuda.is_available() else "cpu"
+    return resolve_device(settings.reranker_device)
 
 
 @lru_cache(maxsize=1)
@@ -71,23 +65,7 @@ def _load_reranker(model_name: str, device: str):
     """The cross-encoder; in half precision on a GPU (same rankings, half the memory)."""
     from sentence_transformers import CrossEncoder
 
-    if device.startswith("cuda"):
-        import torch
-
-        return CrossEncoder(model_name, device=device, model_kwargs={"torch_dtype": torch.float16})
-    return CrossEncoder(model_name, device=device)
-
-
-# One rerank at a time on a GPU: each takes ~0.1 s there, and concurrent ones
-# would add their activations to memory the LLM shares.
-_gpu_lock = threading.Lock()
-
-
-def _predict(model, pairs: list[tuple[str, str]], device: str):
-    if device.startswith("cuda"):
-        with _gpu_lock:
-            return model.predict(pairs)
-    return model.predict(pairs)
+    return CrossEncoder(model_name, device=device, model_kwargs=model_kwargs(device))
 
 
 def load_reranker():
@@ -145,7 +123,9 @@ class Retriever:
         model = await asyncio.to_thread(load_reranker)  # cached after the first load
         pairs = [(query, c.content) for c in candidates]
         with span("rerank", candidates=len(pairs)):
-            scores = await asyncio.to_thread(_predict, model, pairs, reranker_device())
+            scores = await asyncio.to_thread(
+                run_on, reranker_device(), model.predict, pairs, batch_size=RERANK_BATCH
+            )
         for c, s in zip(candidates, scores, strict=True):
             c.score = float(s)
         return sorted(candidates, key=lambda c: c.score, reverse=True)

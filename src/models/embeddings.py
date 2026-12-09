@@ -3,7 +3,9 @@ Embedding client.
 
 A local sentence-transformers model: no cost, no rate limits, and
 deterministic. Embeddings are L2-normalised, so cosine similarity equals the dot
-product. Encoding is CPU/GPU-bound, so the async methods run it in a thread.
+product. Encoding is CPU/GPU-bound, so the async methods run it in a thread. On
+a GPU it runs in half precision and shares the GPU with the reranker (see
+src/models/gpu.py).
 
 Passages and queries are embedded differently. BGE models are trained with an
 instruction in front of short retrieval queries (`embedding_query_prefix`);
@@ -22,15 +24,16 @@ import asyncio
 from functools import lru_cache
 
 from src.config import settings
+from src.models.gpu import EMBED_BATCH, model_kwargs, resolve_device, run_on
 
 
 @lru_cache(maxsize=1)
-def _load_model(model_name: str):
+def _load_model(model_name: str, device: str):
     # Imported lazily so the rest of the app imports fast and you only pay the
     # torch/transformers import cost when you actually embed something.
     from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(model_name)
+    return SentenceTransformer(model_name, device=device, model_kwargs=model_kwargs(device))
 
 
 def _token_counter(hf_tokenizer):
@@ -59,7 +62,8 @@ class EmbeddingClient:
         self.query_prefix = (
             settings.embedding_query_prefix if query_prefix is None else query_prefix
         )
-        self._model = _load_model(self.model_name)
+        self.device = resolve_device(settings.embedding_device)
+        self._model = _load_model(self.model_name, self.device)
         self.dim = self._model.get_embedding_dimension()
 
         # The model's window includes special tokens ([CLS], [SEP]) that the
@@ -86,7 +90,14 @@ class EmbeddingClient:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         """Embed passages (chunks); no prefix."""
-        vecs = self._model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
+        vecs = run_on(
+            self.device,
+            self._model.encode,
+            texts,
+            batch_size=EMBED_BATCH,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
         return [v.tolist() for v in vecs]
 
     def embed_query(self, text: str) -> list[float]:

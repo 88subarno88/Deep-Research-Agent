@@ -85,7 +85,7 @@ async def test_hybrid_strategy_uses_both_arms(fake_store, fake_embedder):
 class FakeCrossEncoder:
     """Scores a passage by how often it says "fusion"."""
 
-    def predict(self, pairs):
+    def predict(self, pairs, batch_size=32):
         return [text.count("fusion") for _, text in pairs]
 
 

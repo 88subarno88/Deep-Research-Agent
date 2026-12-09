@@ -27,7 +27,7 @@ class StubModel:
     def get_embedding_dimension(self) -> int:
         return self.dim
 
-    def encode(self, texts, normalize_embeddings, show_progress_bar):
+    def encode(self, texts, batch_size, normalize_embeddings, show_progress_bar):
         assert normalize_embeddings
         self.encoded.extend(texts)
         return [_Vec([float(len(t))]) for t in texts]
@@ -59,7 +59,7 @@ def stub_counter(monkeypatch):
 @pytest.fixture
 def stub_model(monkeypatch):
     model = StubModel()
-    monkeypatch.setattr(embeddings, "_load_model", lambda name: model)
+    monkeypatch.setattr(embeddings, "_load_model", lambda name, device: model)
     return model
 
 
@@ -84,14 +84,16 @@ def test_refuses_chunks_longer_than_the_window(stub_model, monkeypatch):
 
 def test_the_old_model_and_chunk_size_are_refused(monkeypatch):
     # all-MiniLM-L6-v2 read 256 tokens of each 500-token chunk.
-    monkeypatch.setattr(embeddings, "_load_model", lambda name: StubModel(max_seq_length=256))
+    monkeypatch.setattr(
+        embeddings, "_load_model", lambda name, device: StubModel(max_seq_length=256)
+    )
     monkeypatch.setattr(settings, "chunk_size_tokens", 500)
     with pytest.raises(ValueError, match="would be ignored"):
         EmbeddingClient("all-MiniLM-L6-v2")
 
 
 def test_refuses_a_dim_that_does_not_match_the_column(monkeypatch):
-    monkeypatch.setattr(embeddings, "_load_model", lambda name: StubModel(dim=768))
+    monkeypatch.setattr(embeddings, "_load_model", lambda name, device: StubModel(dim=768))
     with pytest.raises(ValueError, match="768-dim"):
         EmbeddingClient("m")
 
