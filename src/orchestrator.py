@@ -126,6 +126,10 @@ class Orchestrator:
             return  # never touches the database
         await self.store.init_schema()
         await self.store.check_embedding_model(self.embedder.model_name)
+        # The local LLM loads first, so it isn't squeezed into what the
+        # embedder and reranker leave of the GPU (src/models/gpu.py).
+        await self.models.preload()
+        await asyncio.to_thread(self.embedder.place)
         if self.strategy == "rerank":
             # Load it now, so a broken reranker fails before the first question,
             # and in a thread: loading takes seconds and would stall the event loop.

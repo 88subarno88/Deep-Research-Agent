@@ -184,3 +184,25 @@ def test_auto_puts_the_reranker_on_the_gpu_only_if_there_is_one(monkeypatch):
         assert retrieval.reranker_device() == device
     monkeypatch.setattr(settings, "reranker_device", "cpu")
     assert retrieval.reranker_device() == "cpu"
+
+
+async def test_setup_loads_the_llm_before_the_gpu_models(fake_store, fake_embedder, monkeypatch):
+    # Loaded after the embedder and reranker, qwen got less of the GPU and
+    # generated ~35% slower, more than the GPU reranker saved.
+    from src.orchestrator import Orchestrator
+    from tests.fakes import FakeLLM
+
+    events: list[str] = []
+    llm = FakeLLM("x")
+
+    async def preload():
+        events.append("llm")
+
+    monkeypatch.setattr(llm, "preload", preload)
+    monkeypatch.setattr(fake_embedder, "place", lambda: events.append("embedder"))
+    monkeypatch.setattr(
+        retrieval, "_load_reranker", lambda *a: events.append("reranker") or FakeCrossEncoder()
+    )
+    orch = Orchestrator(fake_store, retrieval_strategy="rerank", embedder=fake_embedder, llm=llm)
+    await orch.setup()
+    assert events == ["llm", "embedder", "reranker"]

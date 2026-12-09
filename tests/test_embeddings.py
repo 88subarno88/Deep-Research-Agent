@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import types
+
 import pytest
 
 from src.config import settings
@@ -23,6 +25,16 @@ class StubModel:
         self.max_seq_length = max_seq_length
         self.tokenizer = StubTokenizer()
         self.encoded: list[str] = []
+        self.device = types.SimpleNamespace(type="cpu")
+        self.halved = False
+
+    def to(self, device):
+        self.device = types.SimpleNamespace(type=device.split(":")[0])
+        return self
+
+    def half(self):
+        self.halved = True
+        return self
 
     def get_embedding_dimension(self) -> int:
         return self.dim
@@ -59,7 +71,7 @@ def stub_counter(monkeypatch):
 @pytest.fixture
 def stub_model(monkeypatch):
     model = StubModel()
-    monkeypatch.setattr(embeddings, "_load_model", lambda name, device: model)
+    monkeypatch.setattr(embeddings, "_load_model", lambda name: model)
     return model
 
 
@@ -84,16 +96,14 @@ def test_refuses_chunks_longer_than_the_window(stub_model, monkeypatch):
 
 def test_the_old_model_and_chunk_size_are_refused(monkeypatch):
     # all-MiniLM-L6-v2 read 256 tokens of each 500-token chunk.
-    monkeypatch.setattr(
-        embeddings, "_load_model", lambda name, device: StubModel(max_seq_length=256)
-    )
+    monkeypatch.setattr(embeddings, "_load_model", lambda name: StubModel(max_seq_length=256))
     monkeypatch.setattr(settings, "chunk_size_tokens", 500)
     with pytest.raises(ValueError, match="would be ignored"):
         EmbeddingClient("all-MiniLM-L6-v2")
 
 
 def test_refuses_a_dim_that_does_not_match_the_column(monkeypatch):
-    monkeypatch.setattr(embeddings, "_load_model", lambda name, device: StubModel(dim=768))
+    monkeypatch.setattr(embeddings, "_load_model", lambda name: StubModel(dim=768))
     with pytest.raises(ValueError, match="768-dim"):
         EmbeddingClient("m")
 
@@ -121,3 +131,24 @@ async def test_fake_store_refuses_a_second_model_once_it_has_chunks(fake_store):
     fake_store.chunks.append({"id": 1})
     with pytest.raises(EmbeddingModelMismatch, match="memory holds vectors from b"):
         await fake_store.check_embedding_model("a")
+
+
+def test_the_model_waits_on_the_cpu_until_placed(stub_model, monkeypatch):
+    # Loaded before a local LLM, it would squeeze the LLM out of the GPU.
+    monkeypatch.setattr(settings, "embedding_device", "cuda")
+    client = EmbeddingClient("m")
+    assert stub_model.device.type == "cpu"
+    client.place()
+    assert stub_model.device.type == "cuda" and stub_model.halved
+
+
+def test_embedding_places_the_model_if_setup_did_not(stub_model, monkeypatch):
+    monkeypatch.setattr(settings, "embedding_device", "cuda")
+    EmbeddingClient("m").embed(["text"])
+    assert stub_model.device.type == "cuda"
+
+
+def test_a_cpu_model_stays_in_full_precision(stub_model, monkeypatch):
+    monkeypatch.setattr(settings, "embedding_device", "cpu")
+    EmbeddingClient("m").place()
+    assert stub_model.device.type == "cpu" and not stub_model.halved

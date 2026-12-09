@@ -9,6 +9,13 @@ worker reranked failed 12 of 34 sub-questions in the first S12 run. So
 every model call on the GPU holds `gpu_lock`, and batches are small. Each
 call takes a fraction of a second there, so the lock costs little.
 
+Load order matters too. Ollama sizes a model to the GPU memory free when it
+loads it: loaded after these models, qwen generated 16-18 tokens/s, against
+23-25 when it loaded first and these models took what was left. So setup
+loads the LLM first (Orchestrator.setup). If Ollama later unloads it (after
+5 idle minutes by default; OLLAMA_KEEP_ALIVE changes that), it reloads into
+what's left, and generates slower.
+
 Half precision gives the same results here: the same top 5 for all 254
 labelled sub-questions, for the reranker (evals/reranker_bench.py) and for
 query embeddings against the full-precision corpus.

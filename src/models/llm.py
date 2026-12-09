@@ -92,6 +92,10 @@ class LLMClient:
         """Tokens of prompt plus reply the model can see in one call."""
         return self.backend.context_window
 
+    async def preload(self) -> None:
+        """Load the model now if it runs locally; nothing for an API."""
+        await self.backend.preload()
+
     async def aclose(self) -> None:
         if self._backend is not None:
             await self._backend.aclose()

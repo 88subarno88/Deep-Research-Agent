@@ -64,6 +64,13 @@ class RoleModels:
     def specs(self) -> dict[str, str]:
         return {role: getattr(self, role).spec for role in ROLES}
 
+    def _distinct(self) -> list[LLMClient]:
+        return list({id(c): c for c in (self.planner, self.grader, self.synth)}.values())
+
+    async def preload(self) -> None:
+        for llm in self._distinct():
+            await llm.preload()
+
     async def aclose(self) -> None:
-        for llm in {id(c): c for c in (self.planner, self.grader, self.synth)}.values():
+        for llm in self._distinct():
             await llm.aclose()
