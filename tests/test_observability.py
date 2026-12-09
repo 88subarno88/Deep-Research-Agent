@@ -103,6 +103,10 @@ def test_timing_summary_and_table():
     rows[0]["cost"] = {"cost_usd": 0.02, "total_tokens": 3000}
     rows[1]["cost"] = {"cost_usd": 0.0, "total_tokens": 1000}
     rows[1]["failed_workers"] = 2
+    rows[0]["workers"] = [
+        {"notes": ["Tavily failed: Wikipedia and arXiv only", "arXiv search timed out"]},
+        {"notes": ["arXiv search failed", "corrective retry -> 'x'"]},
+    ]
     s = timing.summary(rows)
     assert (s["cost_usd"], s["tokens"]) == (0.01, 2000)
     assert (s["questions"], s["errors"], s["p50"]) == (2, 1, 15.0)
@@ -112,6 +116,8 @@ def test_timing_summary_and_table():
     assert "| search | 5.0 / 5.0 | 5.0 / 5.0 |" in text
     assert "| **latency p50** | 15.0 | 15.0 |" in text
     assert "| failed sub-questions | 2 | 2 |" in text
+    assert s["source_failures"] == {"Tavily": 1, "Wikipedia": 0, "arXiv": 2}
+    assert "| searches with no results: Tavily / Wikipedia / arXiv | 1 / 0 / 2 |" in text
 
 
 def test_timed_runs_lists_only_runs_with_timings(tmp_path):

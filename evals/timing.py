@@ -23,6 +23,29 @@ from evals.compare import _percentile
 from evals.generate import RUNS_DIR, read_outputs
 from src.observability import STAGES
 
+# Worker notes that mean a source returned nothing (src/agents/worker.py).
+SOURCE_FAILURES = {
+    "Tavily": ("Tavily failed", "no Tavily key"),
+    "Wikipedia": ("Wikipedia search failed", "Wikipedia search timed out"),
+    "arXiv": ("arXiv search failed", "arXiv search timed out"),
+}
+
+
+def source_failures(rows: list[dict]) -> dict[str, int]:
+    """Searches per source that returned nothing (failed, timed out or no key).
+
+    Runs aren't comparable when these differ: without Tavily a worker has no
+    web pages, retries, and times nothing like a normal run (S12: Tavily's
+    monthly credits ran out midway through a before/after pair).
+    """
+    counts = dict.fromkeys(SOURCE_FAILURES, 0)
+    for row in rows:
+        for worker in row.get("workers") or []:
+            for note in worker.get("notes") or []:
+                for source, prefixes in SOURCE_FAILURES.items():
+                    counts[source] += note.startswith(prefixes)
+    return counts
+
 
 def summary(rows: list[dict]) -> dict:
     """Median and mean wall seconds per stage, and latency percentiles."""
@@ -38,6 +61,7 @@ def summary(rows: list[dict]) -> dict:
         "questions": len(ok),
         "errors": len(rows) - len(ok),
         "failed_workers": sum(r.get("failed_workers", 0) for r in ok),
+        "source_failures": source_failures(ok),
         "p50": _percentile(latencies, 0.5) if latencies else None,
         "p90": _percentile(latencies, 0.9) if latencies else None,
         "stages": stages,
@@ -78,6 +102,9 @@ def table(runs: dict[str, dict]) -> str:
         f"{r['questions']} ({r['errors']})" for r in runs.values()) + " |")  # fmt: skip
     lines.append("| failed sub-questions | " + " | ".join(
         str(r["failed_workers"]) for r in runs.values()) + " |")  # fmt: skip
+    lines.append("| searches with no results: " + " / ".join(SOURCE_FAILURES) + " | "
+                 + " | ".join(" / ".join(str(n) for n in r["source_failures"].values())
+                              for r in runs.values()) + " |")  # fmt: skip
     return "\n".join(lines)
 
 
