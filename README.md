@@ -45,6 +45,9 @@ labels yet.
 - **Live answers take 41 s instead of 71 s** (median of 10 questions, p90
   63 s instead of 140 s), found and fixed with per-stage tracing
   ([details](#cost-and-latency)).
+- **It runs as a service.** A FastAPI job API streams each question's progress
+  as server-sent events: the plan after **4.8 s** (median), the report after
+  **44 s** (p95 90 s) ([details](#cost-and-latency)).
 - **Passing findings between sub-questions isn't a proven win, so it's off by
   default.** Rewriting a dependent sub-question's query from what earlier ones
   found raised correctness 0.68 → 0.76 (p = 0.04), but questions it can't
@@ -540,6 +543,11 @@ deep-research-agent/
 │   ├── orchestrator.py        # the "brain": plan → run workers → synthesize
 │   ├── observability.py       # cost tracking, per-stage spans, per-query budget
 │   │
+│   ├── api/                   # the research API (make api; ADR 0005)
+│   │   ├── app.py             # FastAPI: POST /research, GET /research/{id}, SSE /stream
+│   │   ├── runner.py          # background jobs, a bounded number at a time
+│   │   └── jobs.py            # jobs and their progress events in Postgres
+│   │
 │   ├── models/
 │   │   ├── llm.py             # LLMClient: one model ("ollama/qwen2.5:7b"), any provider
 │   │   ├── providers/         # one adapter per API: ollama, gemini, anthropic,
@@ -587,13 +595,15 @@ deep-research-agent/
 │   ├── reranker_bench.py      # reranker speed and quality: CPU vs GPU, bge vs MiniLM
 │   ├── retrieval_eval.py      # retrieval alone: pooled rankings, labels, recall@5 / nDCG@5
 │   ├── dependency_eval.py     # dependency passing: retrieval gain and the placebo split
+│   ├── api_latency.py         # latency and time to first event through the API
 │   ├── runs/                  # raw run outputs (gitignored)
 │   └── results/               # judged results of benchmark v1; legacy/ holds the old ones
 │
 ├── corpus/                    # frozen corpus manifests + saved plans (dumps on request)
 │
 ├── app/
-│   └── streamlit_app.py       # the agent, benchmark results, time and cost per stage
+│   ├── streamlit_app.py       # ask via the API with live progress; benchmark; time and cost
+│   └── api_client.py          # small API client: SSE parsing, reconnect with Last-Event-ID
 │
 ├── tests/
 │   ├── fakes.py               # offline stand-ins: LLM, embedder, memory store
@@ -617,7 +627,11 @@ deep-research-agent/
   which model to use, chunk size, how many chunks to retrieve, the per-query
   budget, etc.
 - **`src/orchestrator.py`** — ties everything together. Runs the planner, then
-  the workers (in dependency order), then the synthesizer.
+  the workers (in dependency order), then the synthesizer, reporting progress
+  events as it goes.
+- **`src/api/`** — the agent as a service: a question becomes a background
+  job, stored in Postgres, whose progress streams as server-sent events
+  ([ADR 0005](docs/adr/0005-api-and-jobs.md)).
 - **`src/memory/retrieval.py`** — the heart of the benchmark. It implements the
   three strategies you can switch between:
   - `dense_only`: vector search only.
@@ -646,7 +660,8 @@ deep-research-agent/
 | Vector store     | **pgvector** on Postgres                            |
 | Web tools        | Tavily, Wikipedia API, arXiv API, httpx + BeautifulSoup, Jina Reader |
 | Evaluation       | custom LLM-as-judge + deterministic citation check  |
-| UI               | Streamlit                                           |
+| API              | **FastAPI**, server-sent events, jobs in Postgres, slowapi rate limits |
+| UI               | Streamlit, as a client of the API                   |
 
 ---
 
@@ -699,6 +714,19 @@ ollama pull qwen2.5:7b
 python -m src.orchestrator "What is Reciprocal Rank Fusion?"
 python -m src.orchestrator "What is Reciprocal Rank Fusion?" closed_book
 ```
+Or run the agent as a service and watch a question's progress as it happens:
+```bash
+make api                                   # http://localhost:8000, docs at /docs
+curl -s -X POST localhost:8000/research -H 'content-type: application/json' \
+     -d '{"question": "What is Reciprocal Rank Fusion?"}'      # -> {"id": "<job id>", ...}
+curl -N localhost:8000/research/<job id>/stream                # events as they happen
+curl -s localhost:8000/research/<job id>                       # status, timings, report
+```
+The stream sends `plan_ready`, a `worker_done` per sub-question,
+`synthesis_started`, then `report_ready` (or `error`), and resumes from
+`Last-Event-ID` after a dropped connection. Jobs run one at a time by default
+(one GPU); each client IP may ask 5 questions a minute and 50 a day, of at most
+500 characters (`API_*` settings in `.env.example`).
 
 **6. Run the full benchmark** on the frozen corpus. The corpus dump
 (`corpus_v1.dump`) is available on request; its manifest and saved plans are in
@@ -733,12 +761,13 @@ A Claude judge needs `ANTHROPIC_API_KEY` in `.env` (or `ant auth login`). With
 instead (headless `claude -p`, with no tools, settings or project files).
 `make eval-smoke` checks the whole loop on 5 questions.
 
-**7. Optional — open the UI:**
+**7. Optional — open the UI** (with the API running, `make api`):
 ```bash
 streamlit run app/streamlit_app.py
 ```
-"Ask a question" shows the report, its sources and the seconds each stage took;
-"Time and cost" compares saved runs stage by stage.
+"Ask a question" sends the question to the API (`API_URL`) and shows the plan
+and each sub-question as they finish, then the report, its sources and the
+seconds each stage took. "Time and cost" compares saved runs stage by stage.
 
 **8. Optional — see where the time goes.** Each question is one OpenTelemetry
 trace, with a span per stage: plan, search, scrape, chunk, embed, store,
@@ -902,6 +931,22 @@ timing table counts both, after earlier runs were quietly degraded by a GPU
 out-of-memory error and by an exhausted search quota). Ten questions are a small
 sample and live search times vary with the services: the rerank, search and
 embed changes are larger than that variation; the 3 s in synthesis isn't.
+
+**Through the API.** What a user of the service waits for, timed from the
+client: the first 10 questions, `hybrid`, live, one at a time, on an empty
+memory (`python -m evals.api_latency`, results in
+[evals/results/api_latency/](evals/results/api_latency/)):
+
+| Seconds | p50 | p95 |
+|---|---|---|
+| Time to first event (the plan) | 4.8 | 10.1 |
+| End-to-end, until the report | 43.6 | 90.4 |
+
+The plan arrives within about 5 s, and each sub-question is reported as it
+finishes, so most of the wait shows progress. The API adds nothing visible:
+jobs waited under 0.01 s in the queue, and the client saw each report within
+0.01 s of the server finishing it. With 10 questions, p95 is close to the
+slowest one (110 s).
 
 ## Limitations (being honest)
 
