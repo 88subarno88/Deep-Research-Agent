@@ -90,7 +90,12 @@ class Retriever:
         self.store = store
         self.embedder = embedder
 
-    async def retrieve(self, query: str, strategy: str = "hybrid") -> RetrievalResult:
+    async def retrieve(
+        self, query: str, strategy: str = "hybrid", k: int | None = None
+    ) -> RetrievalResult:
+        """The top `k` chunks (default RETRIEVAL_K; at most OVERFETCH_K for hybrid
+        and rerank, which fuse or rescore that many)."""
+        k = k or settings.retrieval_k
         if strategy not in RETRIEVAL_STRATEGIES:
             raise ValueError(
                 f"unknown retrieval strategy {strategy!r}; expected one of {RETRIEVAL_STRATEGIES}"
@@ -99,7 +104,7 @@ class Retriever:
             qvec = await self.embedder.embed_query_async(query)
         if strategy == "dense_only":
             with span("retrieve", strategy=strategy):
-                chunks = await self.store.dense_search(qvec, settings.retrieval_k)
+                chunks = await self.store.dense_search(qvec, k)
             return RetrievalResult(chunks, "dense_only")
 
         # hybrid + rerank both start by over-fetching from both arms in parallel.
@@ -111,11 +116,11 @@ class Retriever:
         fused = _rrf_fuse(dense, sparse, k=settings.rrf_k)
 
         if strategy == "hybrid":
-            return RetrievalResult(fused[: settings.retrieval_k], "hybrid")
+            return RetrievalResult(fused[:k], "hybrid")
 
         # strategy == "rerank" (validated above)
         reranked = await self._rerank(query, fused[: settings.overfetch_k])
-        return RetrievalResult(reranked[: settings.retrieval_k], "rerank")
+        return RetrievalResult(reranked[:k], "rerank")
 
     async def _rerank(self, query: str, candidates: list[Retrieved]) -> list[Retrieved]:
         if not candidates:
