@@ -294,3 +294,42 @@ async def test_real_run_results_and_events_serialise(fake_store, fake_embedder, 
     assert "Context for" not in json.dumps(payload)  # no passage text
     for event in events:
         json.dumps(event.data)
+
+
+# ---- abuse limits ----
+
+
+def test_each_client_ip_gets_a_few_questions(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "api_rate_limit", "2/minute")
+    with make_client() as client:
+        first = client.post("/research", json={"question": "a"})
+        assert first.status_code == 202 and first.headers["x-ratelimit-limit"] == "2"
+        assert client.post("/research", json={"question": "b"}).status_code == 202
+        limited = client.post("/research", json={"question": "c"})
+        assert limited.status_code == 429 and int(limited.headers["retry-after"]) > 0
+        assert len(client.jobs.jobs) == 2
+        # Reading jobs and streams isn't limited.
+        assert client.get("/health").status_code == 200
+
+
+def test_rejected_questions_do_not_use_up_the_limit(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "api_rate_limit", "1/minute")
+    with make_client() as client:
+        assert client.post("/research", json={"question": ""}).status_code == 422
+        assert client.post("/research", json={"question": "a"}).status_code == 202
+
+
+def test_questions_have_a_maximum_length(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "api_max_question_chars", 20)
+    with make_client() as client:
+        assert client.post("/research", json={"question": "x" * 20}).status_code == 202
+        too_long = client.post("/research", json={"question": "x" * 21})
+        assert too_long.status_code == 422 and "at most 20" in too_long.text
+        # Surrounding whitespace doesn't count.
+        assert client.post("/research", json={"question": f"  {'y' * 20}  "}).status_code == 202

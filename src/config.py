@@ -121,6 +121,12 @@ class Settings(BaseSettings):
     # can take more. Beyond max queued, POST /research answers 503.
     api_max_concurrent_jobs: int = 1
     api_max_queued_jobs: int = 20
+    # Abuse limits for a public deployment: question length, and research
+    # requests per client IP (slowapi syntax: "5/minute", "50/day", or both
+    # joined by ";"). Behind a proxy, run uvicorn with --proxy-headers so the
+    # client's address, not the proxy's, is the one counted.
+    api_max_question_chars: int = 500
+    api_rate_limit: str = "5/minute;50/day"
     # Where the Streamlit UI finds the API.
     api_url: str = "http://localhost:8000"
 

@@ -16,6 +16,7 @@ dependencies = [
     "pydantic>=2.6",
     "pydantic-settings>=2.2",
     "sentence-transformers>=6.0",
+    "slowapi>=0.1.9",
     "uvicorn>=0.30",
 ]
 

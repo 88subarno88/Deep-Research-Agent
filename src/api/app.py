@@ -8,6 +8,9 @@ The research API: submit a question, then poll it or stream its progress.
     GET  /strategies             the retrieval strategies a job may use
     GET  /health                 database reachable, jobs queued and running
 
+A question may be at most API_MAX_QUESTION_CHARS long, and each client IP may
+submit API_RATE_LIMIT questions (429 beyond it, with Retry-After).
+
 Run it with `make api` (uvicorn on port 8000). Jobs run in this process, a
 bounded number at a time (src/api/runner.py); jobs and events live in Postgres
 (src/api/jobs.py). Why this shape: docs/adr/0005-api-and-jobs.md.
@@ -26,6 +29,9 @@ from dataclasses import dataclass
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from src.api.jobs import JobEvent, JobStore, PgJobStore
 from src.api.runner import JobRunner, QueueFull
@@ -117,6 +123,11 @@ class ResearchRequest(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("the question is empty")
+        if len(value) > settings.api_max_question_chars:
+            raise ValueError(
+                f"the question is {len(value)} characters; "
+                f"at most {settings.api_max_question_chars} are allowed"
+            )
         return value
 
     @field_validator("strategy")
@@ -154,11 +165,16 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
         summary="Multi-agent research with cited reports, as background jobs.",
         lifespan=lifespan,
     )
+    # Per client IP, in this process's memory: each app counts on its own.
+    limiter = Limiter(key_func=get_remote_address, headers_enabled=True)
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
     def get_services(request: Request) -> Services:
         return request.app.state.services
 
     @app.post("/research", status_code=202)
+    @limiter.limit(lambda: settings.api_rate_limit)
     async def submit(body: ResearchRequest, request: Request, response: Response) -> dict:
         svc = get_services(request)
         try:
