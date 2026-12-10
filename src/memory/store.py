@@ -37,7 +37,7 @@ class EmbeddingModelMismatch(RuntimeError):
         super().__init__(
             f"memory holds vectors from {stored}, but EMBEDDING_MODEL is {configured}. "
             "Vectors from different models can't be compared. Use the old model, or "
-            "start with empty memory: docker compose down -v && docker compose up -d"
+            "start with empty memory: docker compose down -v && docker compose up -d db"
         )
         self.stored = stored
         self.configured = configured

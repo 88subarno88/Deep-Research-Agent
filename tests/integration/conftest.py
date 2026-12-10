@@ -4,7 +4,7 @@ Each test module here sets `pytestmark = INTEGRATION`: the `integration`
 marker keeps it out of `make check`, and `enable_socket` lets it open the TCP
 connection that the rest of the suite is denied.
 
-Run them with `make test-integration` after `docker compose up -d`. They
+Run them with `make test-integration` after `make db`. They
 connect to TEST_DATABASE_URL (default: the compose database) only to create
 throwaway databases, so the data in your dev database is never touched.
 """
@@ -37,8 +37,7 @@ async def _admin(sql: str) -> None:
         conn = await asyncpg.connect(ADMIN_DSN, timeout=5)
     except (OSError, asyncpg.PostgresError) as exc:
         pytest.fail(
-            f"can't reach Postgres at TEST_DATABASE_URL ({exc}). "
-            "Start it with `docker compose up -d`.",
+            f"can't reach Postgres at TEST_DATABASE_URL ({exc}). Start it with `make db`.",
             pytrace=False,
         )
     try:

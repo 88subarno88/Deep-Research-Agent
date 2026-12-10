@@ -28,7 +28,7 @@ lint:
 test:
 	$(RUN) pytest -m "not integration"
 
-## Tests against a real Postgres with pgvector. Start it first: docker compose up -d
+## Tests against a real Postgres with pgvector. Start it first: make db
 ## They create and drop their own databases; TEST_DATABASE_URL picks the server.
 test-integration:
 	$(RUN) pytest -m integration --ignore=tests/integration/test_retrieval_gate.py
@@ -45,7 +45,7 @@ format:
 
 ## Start Postgres + pgvector and wait until it accepts connections.
 db:
-	docker compose up -d --wait
+	docker compose up -d --wait db
 
 ## The research API on http://localhost:8000 (docs at /docs). Needs the database
 ## and the configured model; see docs/adr/0005-api-and-jobs.md.
