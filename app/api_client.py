@@ -13,8 +13,9 @@ reconnects with Last-Event-ID so no event is lost or repeated.
 
 from __future__ import annotations
 
+import ipaddress
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 
 import httpx
@@ -47,16 +48,34 @@ def parse_sse(lines: Iterable[str]) -> Iterator[Event]:
             fields[key] = value.removeprefix(" ")
 
 
+def visitor_ip(headers: Mapping[str, str], peer: str | None) -> str | None:
+    """The visitor's public address behind proxies, or None (e.g. on localhost).
+
+    X-Forwarded-For lists the addresses a request passed through, each proxy
+    appending the one it saw. A visitor can put anything at the start, but not
+    after what the first trusted proxy appends, so the right answer is the
+    rightmost public address (private ones are the platform's own proxies)."""
+    chain = [p.strip() for p in headers.get("x-forwarded-for", "").split(",")]
+    for candidate in reversed([*chain, peer or ""]):
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        if address.is_global:
+            return str(address)
+    return None
+
+
 def _detail(response: httpx.Response) -> str:
     """The reason a request was refused, in words for the UI."""
-    if response.status_code == 429:
-        wait = response.headers.get("retry-after")
-        later = f"; try again in {wait} s." if wait else "."
-        return "Too many questions from this address" + later
     try:
         detail = response.json().get("detail", response.text)
     except ValueError:
         detail = response.text
+    if response.status_code == 429:
+        wait = response.headers.get("retry-after")
+        reason = detail if isinstance(detail, str) and detail else "Too many questions"
+        return reason + (f"; try again in {wait} s." if wait else ".")
     if isinstance(detail, list):  # FastAPI's validation errors
         detail = "; ".join(str(e.get("msg", e)).removeprefix("Value error, ") for e in detail)
     return f"{detail} (HTTP {response.status_code})"
@@ -83,8 +102,13 @@ class ResearchApi:
     def strategies(self) -> dict:
         return self._request("GET", "/strategies")
 
-    def submit(self, question: str, strategy: str) -> dict:
-        return self._request("POST", "/research", json={"question": question, "strategy": strategy})
+    def submit(self, question: str, strategy: str, client_ip: str | None = None) -> dict:
+        """`client_ip` is the visitor's address, for the API's per-IP limit: an API
+        that trusts this client (a proxy it knows) counts it instead of ours."""
+        headers = {"X-Forwarded-For": client_ip} if client_ip else {}
+        return self._request(
+            "POST", "/research", json={"question": question, "strategy": strategy}, headers=headers
+        )
 
     def job(self, job_id: str) -> dict:
         return self._request("GET", f"/research/{job_id}")

@@ -127,6 +127,12 @@ class Settings(BaseSettings):
     # client's address, not the proxy's, is the one counted.
     api_max_question_chars: int = 500
     api_rate_limit: str = "5/minute;50/day"
+    # Questions from everyone together, e.g. "200/day", to cap a public demo's
+    # search credits and model bill. Empty: no overall limit.
+    api_global_rate_limit: str = ""
+    # Strategies the API offers, comma-separated, e.g. "closed_book,hybrid" for
+    # a demo without the reranker. Empty: all of them.
+    api_strategies: str = ""
     # Where `python -m src.api` listens. The Docker image sets 0.0.0.0.
     api_host: str = "127.0.0.1"
     api_port: int = 8000
