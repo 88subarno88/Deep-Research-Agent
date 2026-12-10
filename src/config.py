@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     # client's address, not the proxy's, is the one counted.
     api_max_question_chars: int = 500
     api_rate_limit: str = "5/minute;50/day"
+    # Where `python -m src.api` listens. The Docker image sets 0.0.0.0.
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
     # Where the Streamlit UI finds the API.
     api_url: str = "http://localhost:8000"
 

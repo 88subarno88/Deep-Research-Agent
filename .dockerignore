@@ -1,0 +1,13 @@
+# Only what the image needs: src/, app/, evals/ (the UI reads saved results)
+# and the lock files. Never secrets, the venv, raw runs or corpus dumps.
+*
+!pyproject.toml
+!uv.lock
+!src/
+!app/
+!evals/
+!docker/
+evals/runs/
+evals/labels/
+**/__pycache__/
+**/*.pyc
