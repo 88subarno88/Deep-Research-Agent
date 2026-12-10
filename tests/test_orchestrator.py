@@ -23,11 +23,13 @@ class ScriptedWorker:
 
     behaviour: dict[str, str] = {}
     events: list[str] = []
+    priors: dict[str, list[str]] = {}  # question -> its prerequisites' questions
 
     def __init__(self, *args, **kwargs):
         pass
 
-    async def run(self, question: str) -> WorkerResult:
+    async def run(self, question: str, prior=()) -> WorkerResult:
+        self.priors[question] = [p.sub_question for p in prior]
         mode = self.behaviour.get(question, "ok")
         self.events.append(f"start {question}")
         await asyncio.sleep(0.05 if mode == "slow" else 0.01)
@@ -52,6 +54,7 @@ class ScriptedWorker:
 def scripted(monkeypatch):
     ScriptedWorker.behaviour = {}
     ScriptedWorker.events = []
+    ScriptedWorker.priors = {}
     monkeypatch.setattr(orchestrator_module, "Worker", ScriptedWorker)
     return ScriptedWorker
 
@@ -81,6 +84,12 @@ async def test_dependency_waves_run_in_order(scripted, fake_store, fake_embedder
     assert events.index("start d") > max(events.index("end b"), events.index("end c"))
     assert [wr.sub_question for wr in result.worker_results] == ["a", "b", "c", "d"]
     assert result.error is None
+
+
+async def test_dependents_get_their_prerequisites_results(scripted, fake_store, fake_embedder):
+    plan = _plan(("a", []), ("b", ["a"]), ("c", []), ("d", ["b", "c"]))
+    await _orchestrator(plan, fake_store, fake_embedder).run("question")
+    assert scripted.priors == {"a": [], "c": [], "b": ["a"], "d": ["b", "c"]}
 
 
 async def test_a_failing_worker_does_not_sink_the_report(scripted, fake_store, fake_embedder):

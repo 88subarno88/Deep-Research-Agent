@@ -92,6 +92,7 @@ def _result_file(
     run=None,
     commit="abc",
     dataset="d",
+    settings=None,
 ):
     """A judge result whose questions score `scores` (None = crashed question)."""
     run_id = run or f"run-{strategy}"
@@ -114,6 +115,7 @@ def _result_file(
             "git": {"commit": commit, "dirty": False},
             "dataset": {"sha256": dataset},
             "corpus": {"version": corpus},
+            "settings": settings or {},
         },
         "judge": {"spec": judge},
         "judged_at": judged_at,
@@ -186,6 +188,23 @@ def test_repeated_runs_pool_into_per_question_means(tmp_path):
     # The paired test still pairs questions: three, not nine.
     (c,) = [c for c in cmp.compare([dense, hybrid]) if c.metric == "correctness"]
     assert c.n == 3 and c.diff == pytest.approx((0.25 + 0.25 - 0.25) / 3)
+
+
+def test_dependency_passing_runs_are_their_own_arm(tmp_path):
+    on = {"dependency_passing": True}
+    files = [
+        _result_file(tmp_path, "hybrid", [0.5, 0.5], run="off1"),
+        _result_file(tmp_path, "hybrid", [0.5, 0.0], run="off2"),
+        _result_file(tmp_path, "hybrid", [1.0, 0.5], run="on1", settings=on),
+        _result_file(tmp_path, "hybrid", [1.0, 1.0], run="on2", settings=on),
+    ]
+    results = cmp.load_results(files)
+    by_label = {r.label: r for r in results}
+    assert set(by_label) == {"hybrid", "hybrid +deps"}
+    assert by_label["hybrid"].run_ids == ["off1", "off2"]
+    assert by_label["hybrid +deps"].values["correctness"] == {"q000": 1.0, "q001": 0.75}
+    (c,) = [c for c in cmp.compare(results, "hybrid") if c.metric == "correctness"]
+    assert (c.a, c.b, c.n) == ("hybrid", "hybrid +deps", 2)
 
 
 @pytest.mark.parametrize(

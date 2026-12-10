@@ -245,7 +245,7 @@ class RecordingOrchestrator:
     async def aclose(self):
         pass
 
-    async def run(self, question):
+    async def run(self, question, prior=()):
         from tests.test_generate import _report
 
         return _report(question)

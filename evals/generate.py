@@ -47,7 +47,7 @@ import httpx
 
 from evals import corpus as corpora
 from evals.corpus import CORPUS_DIR, CorpusError
-from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
+from evals.dataset import DATASET_PATH, QUESTION_TYPES, dataset_sha256, load_dataset
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.memory.store import MemoryStore
@@ -87,6 +87,11 @@ def git_state(root: Path = REPO_ROOT) -> dict:
         ).stdout.strip()
 
     return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
+
+
+def arm_name(strategy: str) -> str:
+    """The strategy, marked when a setting that changes the agent is on."""
+    return f"{strategy}+deps" if settings.dependency_passing else strategy
 
 
 def redacted_settings() -> dict:
@@ -143,6 +148,7 @@ def build_manifest(
     dataset_path: Path,
     n_questions: int,
     limit: int | None,
+    question_type: str | None,
     git: dict,
     allow_dirty: bool,
     corpus: dict,
@@ -164,6 +170,7 @@ def build_manifest(
             "sha256": dataset_sha256(dataset_path),
             "questions": n_questions,
             "limit": limit,
+            "type": question_type,
         },
         "corpus": corpus,
         "settings": redacted_settings(),
@@ -217,6 +224,7 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
                 "retries": wr.retries,
                 "notes": wr.notes,
                 "failed": wr.failed,
+                "prior_query": wr.prior_query,
             }
             for wr in result.worker_results
         ],
@@ -241,6 +249,7 @@ async def generate(
     provider: str,
     *,
     limit: int | None = None,
+    question_type: str | None = None,
     allow_dirty: bool = False,
     resume: str | None = None,
     dataset_path: Path = DATASET_PATH,
@@ -262,7 +271,10 @@ async def generate(
             "the code that ran. Commit first, or pass --allow-dirty (recorded in the manifest)."
         )
 
-    rows = load_dataset(dataset_path)[:limit]
+    rows = load_dataset(dataset_path)
+    if question_type:
+        rows = [row for row in rows if row.get("type") == question_type]
+    rows = rows[:limit]
     store, plans, corpus_manifest = None, None, None
     if corpus:
         corpus_manifest = corpora.load_manifest(corpus, corpus_dir)
@@ -294,10 +306,17 @@ async def generate(
             raise ValueError(f"run {resume} used corpus {manifest['corpus'].get('version')}")
         if manifest.get("models") != models:
             raise ValueError(f"run {resume} used the models {manifest.get('models')}, not {models}")
+        was_on = bool(manifest["settings"].get("dependency_passing"))
+        if was_on != settings.dependency_passing:
+            raise ValueError(
+                f"run {resume} had DEPENDENCY_PASSING={was_on}; set it the same to resume"
+            )
+        if manifest["dataset"].get("type") != question_type:
+            raise ValueError(f"run {resume} used --type {manifest['dataset'].get('type')}")
     else:
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         writer = parse_spec(models["synth"])[0]  # the writer's provider names the run
-        run_id = f"{stamp}-{strategy}-{writer}-{git['commit'][:7]}"
+        run_id = f"{stamp}-{arm_name(strategy)}-{writer}-{git['commit'][:7]}"
         run_dir = runs_dir / run_id
         run_dir.mkdir(parents=True)
         manifest = build_manifest(
@@ -307,6 +326,7 @@ async def generate(
             dataset_path,
             len(rows),
             limit,
+            question_type,
             git,
             allow_dirty,
             corpus_info,
@@ -402,6 +422,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--strategy", default=DEFAULT_STRATEGY, choices=STRATEGIES)
     ap.add_argument("--provider", default=settings.primary_provider, choices=list(PROVIDERS))
     ap.add_argument("--limit", type=int, help="only the first N questions")
+    ap.add_argument("--type", choices=QUESTION_TYPES, help="only questions of this type")
     ap.add_argument("--allow-dirty", action="store_true", help="run with uncommitted changes")
     ap.add_argument("--resume", metavar="RUN_ID", help="continue an interrupted run")
     ap.add_argument("--corpus", metavar="VERSION", help="run on a frozen corpus, e.g. v1")
@@ -413,6 +434,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.strategy,
                 args.provider,
                 limit=args.limit,
+                question_type=args.type,
                 allow_dirty=args.allow_dirty,
                 resume=args.resume,
                 corpus=args.corpus,

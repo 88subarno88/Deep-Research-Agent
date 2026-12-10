@@ -197,8 +197,11 @@ def load_result(path: Path) -> Result:
             if _number(v):
                 values[key][q["id"]] = float(v)
     git = run.get("git", {})
+    label = run.get("strategy", data["run_id"])
+    if (run.get("settings") or {}).get("dependency_passing"):
+        label += " +deps"  # its own arm: same strategy, a different agent
     return Result(
-        label=run.get("strategy", data["run_id"]),
+        label=label,
         strategy=run.get("strategy", "?"),
         run_ids=[data["run_id"]],
         judge=data["judge"]["spec"],
@@ -233,7 +236,7 @@ def pool(results: list[Result]) -> list[Result]:
     """
     groups: dict[str, list[Result]] = {}
     for r in results:
-        groups.setdefault(r.strategy, []).append(r)
+        groups.setdefault(r.label, []).append(r)
     pooled = []
     for strategy, group in groups.items():
         if len(group) == 1:

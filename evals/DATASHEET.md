@@ -140,3 +140,15 @@ Caveats:
   its top 10 is unlabelled. This matters little for comparing these three
   strategies, but a new strategy should be pooled and labelled before its
   scores are trusted.
+
+### Supplementary labels: dependency passing
+
+`qrels_v1__claude-code-claude-haiku-5-5__deps.jsonl` labels the chunks that
+dependency passing's rewritten queries retrieved and the pool above lacked:
+191 chunks for 79 sub-questions, from the two `hybrid+deps` runs
+(`python -m evals.dependency_eval label`). Same judge, same prompt and grades;
+each sub-question's new chunks were graded in their own call, without the
+chunks already labelled beside them, so a grade can't lean on its neighbours.
+Grades: 91 graded 2, 74 graded 1, 26 graded 0. Cost: $0.06 at list price. No
+second-model check was run on these. `evals.dependency_eval` reads them merged
+with the main labels; `evals.retrieval_eval` doesn't use them.
