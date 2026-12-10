@@ -1,5 +1,6 @@
 """
-A small synchronous client for the research API (src/api/), for the Streamlit UI.
+Small clients for the research API (src/api/): ResearchApi (synchronous, for
+the Streamlit UI) and AsyncResearchApi (for the MCP server, app/mcp_server.py).
 
     api = ResearchApi("http://localhost:8000")
     job = api.submit("What is RRF?", "hybrid")
@@ -8,14 +9,15 @@ A small synchronous client for the research API (src/api/), for the Streamlit UI
     job = api.job(job["id"])                 # the report, once done
 
 `events` follows the server-sent event stream and, if the connection drops,
-reconnects with Last-Event-ID so no event is lost or repeated.
+reconnects with Last-Event-ID so no event is lost or repeated. AsyncResearchApi
+has the same methods, awaited (`events` is an async iterator).
 """
 
 from __future__ import annotations
 
 import ipaddress
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 
 import httpx
@@ -34,18 +36,31 @@ class Event:
     data: dict
 
 
-def parse_sse(lines: Iterable[str]) -> Iterator[Event]:
-    """Server-sent events from the stream's lines. Comments (keep-alives) are skipped."""
-    fields: dict[str, str] = {}
-    for line in lines:
+class SseParser:
+    """Server-sent events, one line at a time: `feed` returns an event when a
+    blank line ends one. Comments (keep-alives) are skipped."""
+
+    def __init__(self) -> None:
+        self.fields: dict[str, str] = {}
+
+    def feed(self, line: str) -> Event | None:
         if not line:
+            fields, self.fields = self.fields, {}
             if "data" in fields:
                 data = json.loads(fields["data"])
-                yield Event(int(fields.get("id", 0)), fields.get("event", "message"), data)
-            fields = {}
+                return Event(int(fields.get("id", 0)), fields.get("event", "message"), data)
         elif not line.startswith(":"):
             key, _, value = line.partition(":")
-            fields[key] = value.removeprefix(" ")
+            self.fields[key] = value.removeprefix(" ")
+        return None
+
+
+def parse_sse(lines: Iterable[str]) -> Iterator[Event]:
+    """Server-sent events from the stream's lines."""
+    parser = SseParser()
+    for line in lines:
+        if (event := parser.feed(line)) is not None:
+            yield event
 
 
 def visitor_ip(headers: Mapping[str, str], peer: str | None) -> str | None:
@@ -137,3 +152,69 @@ class ResearchApi:
 
     def close(self) -> None:
         self.client.close()
+
+
+class AsyncResearchApi:
+    """ResearchApi's methods, awaited; plus `search_memory`."""
+
+    def __init__(self, base_url: str, *, transport: httpx.AsyncBaseTransport | None = None):
+        self.client = httpx.AsyncClient(
+            base_url=base_url.rstrip("/"),
+            timeout=httpx.Timeout(10.0, read=60.0),
+            transport=transport,
+        )
+
+    async def _request(self, method: str, path: str, **kwargs) -> dict:
+        try:
+            response = await self.client.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise ApiError(f"can't reach the API at {self.client.base_url}: {exc}") from exc
+        if response.status_code >= 400:
+            raise ApiError(_detail(response))
+        return response.json()
+
+    async def strategies(self) -> dict:
+        return await self._request("GET", "/strategies")
+
+    async def submit(self, question: str, strategy: str | None = None) -> dict:
+        """`strategy` None means the API's default."""
+        return await self._request(
+            "POST", "/research", json={"question": question, "strategy": strategy}
+        )
+
+    async def job(self, job_id: str) -> dict:
+        return await self._request("GET", f"/research/{job_id}")
+
+    async def search_memory(self, query: str, k: int = 5, strategy: str | None = None) -> dict:
+        params: dict[str, str | int] = {"q": query, "k": k}
+        if strategy:
+            params["strategy"] = strategy
+        return await self._request("GET", "/memory/search", params=params)
+
+    async def events(self, job_id: str, *, reconnects: int = 3) -> AsyncIterator[Event]:
+        last = 0
+        for attempt in range(reconnects + 1):
+            headers = {"Last-Event-ID": str(last)} if last else {}
+            parser = SseParser()
+            try:
+                async with self.client.stream(
+                    "GET", f"/research/{job_id}/stream", headers=headers
+                ) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        raise ApiError(_detail(response))
+                    async for line in response.aiter_lines():
+                        if (event := parser.feed(line)) is None:
+                            continue
+                        last = event.id
+                        yield event
+                        if event.type in TERMINAL:
+                            return
+            except (httpx.TransportError, httpx.RemoteProtocolError) as exc:
+                if attempt == reconnects:
+                    raise ApiError(f"lost the progress stream: {exc}") from exc
+                continue
+            return  # the stream ended without a terminal event
+
+    async def aclose(self) -> None:
+        await self.client.aclose()

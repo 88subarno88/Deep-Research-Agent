@@ -30,7 +30,7 @@ jobs:
       # libraries, several GB). Jobs that need the models are added separately.
       - name: Install locked dependencies without the ML stack
         run: |
-          uv export --frozen --no-hashes --group dev --no-emit-project \
+          uv export --frozen --no-hashes --group dev --extra mcp --no-emit-project \
             --prune sentence-transformers -o "$RUNNER_TEMP/requirements-ci.txt"
           uv venv
           uv pip install -r "$RUNNER_TEMP/requirements-ci.txt"
@@ -71,7 +71,7 @@ jobs:
       # embedder, so the ML stack isn't needed.
       - name: Install locked dependencies without the ML stack
         run: |
-          uv export --frozen --no-hashes --group dev --no-emit-project \
+          uv export --frozen --no-hashes --group dev --extra mcp --no-emit-project \
             --prune sentence-transformers -o "$RUNNER_TEMP/requirements-ci.txt"
           uv venv
           uv pip install -r "$RUNNER_TEMP/requirements-ci.txt"
