@@ -55,6 +55,9 @@ labels yet.
 - **It runs as a service.** A FastAPI job API streams each question's progress
   as server-sent events: the plan after **4.8 s** (median), the report after
   **44 s** (p95 90 s) ([details](#cost-and-latency)).
+- **Claude Code can use it as a tool.** An MCP server exposes `research`,
+  `search_memory` and `get_sources`; a research call streams its progress to
+  the host and returns the cited report ([setup](docs/mcp.md)).
 - **Passing findings between sub-questions isn't a proven win, so it's off by
   default.** Rewriting a dependent sub-question's query from what earlier ones
   found raised correctness 0.68 → 0.76 (p = 0.04), but questions it can't
@@ -553,7 +556,7 @@ deep-research-agent/
 │   ├── observability.py       # cost tracking, per-stage spans, per-query budget
 │   │
 │   ├── api/                   # the research API (make api; ADR 0005)
-│   │   ├── app.py             # FastAPI: POST /research, GET /research/{id}, SSE /stream
+│   │   ├── app.py             # FastAPI: POST /research, GET /research/{id}, SSE /stream, /memory/search
 │   │   ├── runner.py          # background jobs, a bounded number at a time
 │   │   └── jobs.py            # jobs and their progress events in Postgres
 │   │
@@ -612,7 +615,8 @@ deep-research-agent/
 │
 ├── app/
 │   ├── streamlit_app.py       # ask via the API with live progress; benchmark; time and cost
-│   └── api_client.py          # small API client: SSE parsing, reconnect with Last-Event-ID
+│   ├── mcp_server.py          # MCP tools for Claude Code etc.: research, search_memory, get_sources
+│   └── api_client.py          # API clients (sync, async): SSE parsing, reconnect with Last-Event-ID
 │
 ├── tests/
 │   ├── fakes.py               # offline stand-ins: LLM, embedder, memory store
@@ -628,6 +632,7 @@ deep-research-agent/
 ├── docs/adr/                  # architecture decision records
 ├── docs/deploy.md             # running it yourself: compose, a server, public-demo limits
 ├── docs/record_demo.py        # records docs/demo.gif from a real run in the UI
+├── docs/mcp.md                # the MCP server: setup for Claude Code, Claude Desktop, Cursor
 ├── Makefile                   # check, tests, db, corpus, eval, reproduce, api
 └── .github/workflows/
     ├── ci.yml                 # lint, unit and integration tests on every push and PR
@@ -675,6 +680,7 @@ deep-research-agent/
 | Evaluation       | custom LLM-as-judge + deterministic citation check  |
 | API              | **FastAPI**, server-sent events, jobs in Postgres, slowapi rate limits |
 | UI               | Streamlit, as a client of the API                   |
+| Agent interface  | **MCP** server (official Python SDK, stdio), as a client of the API ([ADR 0006](docs/adr/0006-mcp-server.md)) |
 | Deployment       | Docker (one image, compose for db + api + ui), published to GHCR ([docs/deploy.md](docs/deploy.md)) |
 
 ---
@@ -753,6 +759,13 @@ The stream sends `plan_ready`, a `worker_done` per sub-question,
 `Last-Event-ID` after a dropped connection. Jobs run one at a time by default
 (one GPU); each client IP may ask 5 questions a minute and 50 a day, of at most
 500 characters (`API_*` settings in `.env.example`).
+
+With the API running, Claude Code (or Claude Desktop, Cursor) can call the
+agent as an MCP tool ([docs/mcp.md](docs/mcp.md)):
+```bash
+uv sync --extra mcp
+claude mcp add deep-research -- uv run --directory "$PWD" python -m app.mcp_server
+```
 
 **6. Run the full benchmark** on the frozen corpus. The corpus dump
 (`corpus_v1.dump`) is available on request; its manifest and saved plans are in
