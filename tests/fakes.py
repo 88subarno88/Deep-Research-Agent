@@ -1,5 +1,6 @@
 """
-Offline stand-ins for the LLM, the embedder and the memory store.
+Offline stand-ins for the LLM, the embedder, the memory store and the API's
+job store.
 
 Unit tests use these instead of Ollama/Gemini, sentence-transformers and
 Postgres, so they run in milliseconds with no network, GPU or database.
@@ -15,6 +16,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from itertools import count
 
+from src.api.jobs import Job, JobEvent, new_job_id
 from src.memory.store import EmbeddingModelMismatch, Retrieved, content_hash
 from src.models.llm import LLMClient, LLMResponse
 
@@ -240,3 +242,61 @@ def _words(text: str) -> list[str]:
 
 def _retrieved(chunk: dict, score: float) -> Retrieved:
     return Retrieved(chunk["id"], chunk["content"], chunk["url"], chunk["title"], float(score))
+
+
+class InMemoryJobStore:
+    """src.api.jobs.JobStore without Postgres. `fail` makes every call raise,
+    as an unreachable database would."""
+
+    def __init__(self):
+        self.jobs: dict[str, Job] = {}
+        self.log: dict[str, list[JobEvent]] = {}
+        self.fail = False
+
+    def _check(self) -> None:
+        if self.fail:
+            raise ConnectionError("database unreachable")
+
+    async def create(self, question: str, strategy: str) -> Job:
+        self._check()
+        job = Job(new_job_id(), question, strategy, "queued", datetime.now(UTC))
+        self.jobs[job.id] = job
+        self.log[job.id] = []
+        return job
+
+    async def get(self, job_id: str) -> Job | None:
+        self._check()
+        return self.jobs.get(job_id)
+
+    async def start(self, job_id: str) -> None:
+        job = self.jobs[job_id]
+        job.status, job.started_at = "running", datetime.now(UTC)
+
+    async def finish(self, job_id: str, result: dict | None, error: str | None) -> None:
+        job = self.jobs[job_id]
+        job.status = "failed" if error else "done"
+        if result is not None:
+            result = json.loads(json.dumps(result))  # as JSONB would
+        job.finished_at, job.result, job.error = datetime.now(UTC), result, error
+
+    async def add_event(self, job_id: str, type_: str, data: dict, t: float) -> int:
+        events = self.log[job_id]
+        # Round-trip through JSON, as Postgres would, so unserialisable data fails here.
+        events.append(JobEvent(len(events) + 1, type_, json.loads(json.dumps(data)), t))
+        return len(events)
+
+    async def events(self, job_id: str, after: int = 0) -> list[JobEvent]:
+        self._check()
+        return [e for e in self.log.get(job_id, []) if e.seq > after]
+
+    async def fail_unfinished(self, reason: str) -> int:
+        stale = [j for j in self.jobs.values() if j.status in ("queued", "running")]
+        for job in stale:
+            await self.finish(job.id, None, reason)
+            await self.add_event(job.id, "error", {"message": reason}, 0)
+        return len(stale)
+
+    async def counts(self) -> dict[str, int]:
+        self._check()
+        statuses = [j.status for j in self.jobs.values()]
+        return {s: statuses.count(s) for s in ("queued", "running")}

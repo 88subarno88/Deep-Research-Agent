@@ -1,0 +1,296 @@
+"""The research API: job lifecycle, the SSE stream, limits and failures.
+
+The app runs in-process (Starlette's TestClient) with an in-memory job store
+and a scripted orchestrator, so no database, model or network is touched.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.agents.planner import Plan
+from src.agents.synthesizer import Report
+from src.agents.worker import WorkerResult
+from src.api.app import Services, create_app
+from src.api.runner import JobRunner, result_payload
+from src.memory.store import Retrieved
+from src.orchestrator import Orchestrator, ProgressEvent, RunResult, _Emitter
+from tests.fakes import FakeLLM, InMemoryJobStore
+
+PLAN = {
+    "subquestions": [
+        {"id": "q1", "question": "What is RRF?", "depends_on": []},
+        {"id": "q2", "question": "Who proposed it?", "depends_on": ["q1"]},
+    ]
+}
+
+
+class ScriptedOrchestrator:
+    """Emits the events a real run would, `step` seconds apart. `crash` raises
+    after the plan; `budget` ends with a budget error."""
+
+    def __init__(self, step: float = 0.01, crash: bool = False, budget: bool = False):
+        self.step, self.crash, self.budget = step, crash, budget
+        self.questions: list[str] = []
+
+    async def run(self, query: str, on_event=None) -> RunResult:
+        import asyncio
+
+        self.questions.append(query)
+        emit = _Emitter(on_event)
+        plan = Plan.model_validate(PLAN)
+        try:
+            await emit("plan_ready", subquestions=PLAN["subquestions"])
+            if self.crash:
+                raise RuntimeError("model unreachable")
+            workers = []
+            for i, sq in enumerate(plan.subquestions, 1):
+                await asyncio.sleep(self.step)
+                chunk = Retrieved(i, f"About {sq.question}", f"https://s{i}.example", "t", 1.0)
+                workers.append(WorkerResult(sq.question, [chunk]))
+                await emit("worker_done", id=sq.id, done=i, total=2, failed=False)
+            await emit("synthesis_started", n_chunks=2)
+            await asyncio.sleep(self.step)
+        except Exception as exc:
+            await emit("error", message=str(exc))
+            raise
+        error = "token budget 10 exceeded (11)" if self.budget else None
+        report = Report(f"Answer to {query} [1].", ["https://s1.example"])
+        result = RunResult(query, plan, workers, report, {"total_tokens": 42}, "hybrid", error)
+        await emit("error", message=error) if error else await emit("report_ready", n_sources=1)
+        return result
+
+
+def make_client(orchestrator=None, *, jobs=None, max_concurrent=1, max_queued=20, setup_error=None):
+    jobs = jobs if jobs is not None else InMemoryJobStore()
+    orchestrator = orchestrator or ScriptedOrchestrator()
+    asked: list[str] = []
+
+    async def orchestrator_for(strategy: str):
+        asked.append(strategy)
+        if setup_error:
+            raise setup_error
+        return orchestrator
+
+    async def services() -> Services:
+        runner = JobRunner(
+            jobs, orchestrator_for, max_concurrent=max_concurrent, max_queued=max_queued
+        )
+
+        async def check_database():
+            if jobs.fail:
+                raise ConnectionError("down")
+
+        return Services(jobs, runner, check_database, runner.aclose)
+
+    client = TestClient(create_app(services))
+    client.jobs, client.orchestrator, client.strategies_asked = jobs, orchestrator, asked
+    return client
+
+
+def read_stream(client, job_id, last_event_id=None) -> list[tuple[int, str, dict]]:
+    headers = {"Last-Event-ID": str(last_event_id)} if last_event_id is not None else {}
+    events, current = [], {}
+    with client.stream("GET", f"/research/{job_id}/stream", headers=headers) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        for line in response.iter_lines():
+            if line.startswith(":"):
+                continue
+            if not line:
+                if current:
+                    events.append(
+                        (int(current["id"]), current["event"], json.loads(current["data"]))
+                    )
+                current = {}
+                continue
+            key, _, value = line.partition(": ")
+            current[key] = value
+    return events
+
+
+def wait_finished(client, job_id, timeout=5.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = client.get(f"/research/{job_id}").json()
+        if job["status"] in ("done", "failed"):
+            return job
+        time.sleep(0.01)
+    raise AssertionError(f"job {job_id} still {job['status']}")
+
+
+# ---- lifecycle ----
+
+
+def test_a_job_runs_and_its_stream_ends_with_the_report():
+    with make_client(ScriptedOrchestrator(step=0.05)) as client:
+        response = client.post("/research", json={"question": "  What is RRF?  "})
+        assert response.status_code == 202
+        job = response.json()
+        assert job["status"] in ("queued", "running") and job["question"] == "What is RRF?"
+        assert response.headers["location"] == f"/research/{job['id']}"
+        assert job["links"]["stream"] == f"/research/{job['id']}/stream"
+
+        events = read_stream(client, job["id"])  # opened while the job runs
+
+        assert [e[1] for e in events] == [
+            "plan_ready",
+            "worker_done",
+            "worker_done",
+            "synthesis_started",
+            "report_ready",
+        ]
+        assert [e[0] for e in events] == [1, 2, 3, 4, 5]
+        assert events[0][2]["subquestions"][1]["depends_on"] == ["q1"]
+        assert all("t" in e[2] for e in events)
+
+        # The terminal event comes after the result is stored: no polling needed.
+        done = client.get(f"/research/{job['id']}").json()
+        assert done["status"] == "done" and done["error"] is None
+        assert done["result"]["answer"] == "Answer to What is RRF? [1]."
+        assert done["result"]["sources"] == ["https://s1.example"]
+        assert [w["n_chunks"] for w in done["result"]["workers"]] == [1, 1]
+        assert done["queued_s"] >= 0 and done["run_s"] > 0
+        assert client.strategies_asked == ["hybrid"]
+
+
+def test_a_finished_jobs_stream_replays_and_resumes_after_last_event_id():
+    with make_client() as client:
+        job_id = client.post("/research", json={"question": "q"}).json()["id"]
+        wait_finished(client, job_id)
+        assert [e[0] for e in read_stream(client, job_id)] == [1, 2, 3, 4, 5]
+        resumed = read_stream(client, job_id, last_event_id=3)
+        assert [(e[0], e[1]) for e in resumed] == [(4, "synthesis_started"), (5, "report_ready")]
+        assert [e[0] for e in read_stream(client, job_id, last_event_id="junk")] == [1, 2, 3, 4, 5]
+
+
+def test_jobs_run_one_at_a_time_by_default():
+    with make_client(ScriptedOrchestrator(step=0.03)) as client:
+        ids = [client.post("/research", json={"question": f"q{i}"}).json()["id"] for i in range(2)]
+        first, second = (wait_finished(client, i) for i in ids)
+        assert second["started_at"] >= first["finished_at"]
+        assert second["queued_s"] > 0
+
+
+def test_the_strategy_is_passed_on_and_checked():
+    with make_client() as client:
+        job = client.post("/research", json={"question": "q", "strategy": "rerank"}).json()
+        wait_finished(client, job["id"])
+        assert job["strategy"] == "rerank" and client.strategies_asked == ["rerank"]
+        bad = client.post("/research", json={"question": "q", "strategy": "bm25"})
+        assert bad.status_code == 422 and "unknown strategy" in bad.text
+        assert client.get("/strategies").json()["default"] == "hybrid"
+
+
+@pytest.mark.parametrize("body", [{}, {"question": ""}, {"question": "   "}, {"question": 3}])
+def test_bad_questions_are_rejected(body):
+    with make_client() as client:
+        assert client.post("/research", json=body).status_code == 422
+        assert client.jobs.jobs == {}
+
+
+def test_unknown_jobs_are_404_and_bad_ids_422():
+    with make_client() as client:
+        missing = "00000000-0000-4000-8000-000000000000"
+        assert client.get(f"/research/{missing}").status_code == 404
+        assert client.get(f"/research/{missing}/stream").status_code == 404
+        assert client.get("/research/not-a-uuid").status_code == 422
+
+
+# ---- failures ----
+
+
+def test_a_crashed_run_fails_the_job_and_ends_the_stream_with_an_error():
+    with make_client(ScriptedOrchestrator(crash=True)) as client:
+        job_id = client.post("/research", json={"question": "q"}).json()["id"]
+        events = read_stream(client, job_id)
+        assert [e[1] for e in events] == ["plan_ready", "error"]
+        assert events[-1][2]["message"] == "model unreachable"
+        job = client.get(f"/research/{job_id}").json()
+        assert job["status"] == "failed" and job["error"] == "model unreachable"
+        assert job["result"] is None
+
+
+def test_a_budget_stop_keeps_the_partial_result():
+    with make_client(ScriptedOrchestrator(budget=True)) as client:
+        job_id = client.post("/research", json={"question": "q"}).json()["id"]
+        assert read_stream(client, job_id)[-1][1] == "error"
+        job = client.get(f"/research/{job_id}").json()
+        assert job["status"] == "failed" and job["error"].startswith("token budget")
+        assert job["result"]["workers"]  # what was found before the stop
+
+
+def test_a_setup_failure_still_ends_the_stream():
+    with make_client(setup_error=RuntimeError("reranker failed to load")) as client:
+        job_id = client.post("/research", json={"question": "q"}).json()["id"]
+        events = read_stream(client, job_id)
+        assert [(e[1], e[2]["message"]) for e in events] == [("error", "reranker failed to load")]
+        assert client.get(f"/research/{job_id}").json()["status"] == "failed"
+
+
+def test_a_full_queue_answers_503():
+    with make_client(ScriptedOrchestrator(step=0.2), max_queued=1) as client:
+        assert client.post("/research", json={"question": "a"}).status_code == 202
+        full = client.post("/research", json={"question": "b"})
+        assert full.status_code == 503 and full.headers["retry-after"] == "30"
+        assert len(client.jobs.jobs) == 1
+
+
+def test_shutting_down_fails_the_jobs_in_flight():
+    jobs = InMemoryJobStore()
+    with make_client(ScriptedOrchestrator(step=1.0), jobs=jobs, max_queued=5) as client:
+        ids = [client.post("/research", json={"question": f"q{i}"}).json()["id"] for i in range(2)]
+    # One was running, one queued; both end failed, with an error event.
+    for job_id in ids:
+        assert jobs.jobs[job_id].status == "failed"
+        assert "shut down" in jobs.jobs[job_id].error
+        assert jobs.log[job_id][-1].type == "error"
+
+
+def test_jobs_left_unfinished_by_a_dead_process_are_failed():
+    jobs = InMemoryJobStore()
+    import asyncio
+
+    job = asyncio.run(jobs.create("q", "hybrid"))
+    assert asyncio.run(jobs.fail_unfinished("interrupted")) == 1
+    assert jobs.jobs[job.id].status == "failed" and jobs.log[job.id][-1].type == "error"
+
+
+# ---- health ----
+
+
+def test_health_reports_the_database_and_the_jobs():
+    with make_client() as client:
+        assert client.get("/health").json() == {
+            "status": "ok",
+            "database": "ok",
+            "jobs": {"queued": 0, "running": 0},
+        }
+        client.jobs.fail = True
+        down = client.get("/health")
+        assert down.status_code == 503 and down.json()["database"] == "unreachable"
+
+
+# ---- the real orchestrator's output fits the API ----
+
+
+async def test_real_run_results_and_events_serialise(fake_store, fake_embedder, monkeypatch):
+    from src import orchestrator as orchestrator_module
+    from tests.test_orchestrator import ScriptedWorker
+
+    ScriptedWorker.behaviour, ScriptedWorker.events, ScriptedWorker.priors = {}, [], {}
+    monkeypatch.setattr(orchestrator_module, "Worker", ScriptedWorker)
+    orch = Orchestrator(fake_store, embedder=fake_embedder, llm=FakeLLM(PLAN, "Report [1]."))
+    events: list[ProgressEvent] = []
+    result = await orch.run("What is RRF?", events.append)
+
+    payload = json.loads(json.dumps(result_payload(result)))
+    assert payload["answer"] == "Report [1]." and len(payload["workers"]) == 2
+    assert payload["plan"][1]["depends_on"] == ["q1"]
+    assert "Context for" not in json.dumps(payload)  # no passage text
+    for event in events:
+        json.dumps(event.data)

@@ -117,6 +117,13 @@ class Settings(BaseSettings):
     # Cost & latency budget
     max_tokens_per_query: int = 120_000
 
+    # API (src/api/). One job at a time suits one local GPU; a cloud model
+    # can take more. Beyond max queued, POST /research answers 503.
+    api_max_concurrent_jobs: int = 1
+    api_max_queued_jobs: int = 20
+    # Where the Streamlit UI finds the API.
+    api_url: str = "http://localhost:8000"
+
     # DEBUG | INFO | WARNING | ERROR
     log_level: str = "INFO"
 

@@ -89,7 +89,8 @@ async def pg_store(migrated_dsn):
     pool = await store.connect()
     async with pool.acquire() as conn:
         await conn.execute(
-            "TRUNCATE sources, documents, chunks, memory_meta RESTART IDENTITY CASCADE"
+            "TRUNCATE sources, documents, chunks, memory_meta, jobs, job_events"
+            " RESTART IDENTITY CASCADE"
         )
     yield store
     await store.close()
