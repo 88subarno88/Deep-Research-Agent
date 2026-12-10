@@ -286,7 +286,9 @@ def _research(api: ResearchApi, question: str, strategy: str) -> dict:
         for event in api.events(job["id"]):
             data = event.data
             if event.type == "plan_ready":
-                status.update(label="Researching...")
+                # update() without expanded= collapses the box (Streamlit clears the
+                # field), which would hide the progress lines below it.
+                status.update(label="Researching...", expanded=True)
                 st.write(f"**Plan** ({data['t']:.0f} s): {len(data['subquestions'])} sub-questions")
                 for sq in data["subquestions"]:
                     after = f" (after {', '.join(sq['depends_on'])})" if sq["depends_on"] else ""
@@ -300,7 +302,7 @@ def _research(api: ResearchApi, question: str, strategy: str) -> dict:
                 outcome = "failed" if data["failed"] else found
                 st.write(f"{data['id']} done ({data['t']:.0f} s): {outcome}")
             elif event.type == "synthesis_started":
-                status.update(label="Writing the report...")
+                status.update(label="Writing the report...", expanded=True)
                 st.write(f"Writing from {data['n_chunks']} passages ({data['t']:.0f} s)")
             elif event.type == "report_ready":
                 status.update(label=f"Done in {data['t']:.0f} s", state="complete", expanded=False)
