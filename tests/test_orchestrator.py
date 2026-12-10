@@ -201,3 +201,74 @@ async def test_saved_plans_skip_the_planner(scripted, fake_store, fake_embedder)
 def test_unknown_modes_are_rejected(fake_store, fake_embedder):
     with pytest.raises(ValueError, match="unknown mode"):
         Orchestrator(fake_store, embedder=fake_embedder, llm=FakeLLM("x"), mode="offline")
+
+
+# ---- progress events ----
+
+
+async def test_progress_events_arrive_in_pipeline_order(scripted, fake_store, fake_embedder):
+    scripted.behaviour = {"b": "fail"}
+    plan = _plan(("a", []), ("b", ["a"]), ("c", []))
+    events = []
+    result = await _orchestrator(plan, fake_store, fake_embedder).run("question", events.append)
+
+    types = [e.type for e in events]
+    assert types == ["plan_ready"] + ["worker_done"] * 3 + ["synthesis_started", "report_ready"]
+    assert [sq["id"] for sq in events[0].data["subquestions"]] == ["a", "b", "c"]
+    assert events[0].data["subquestions"][1]["depends_on"] == ["a"]
+    done = [e.data for e in events if e.type == "worker_done"]
+    assert [d["done"] for d in done] == [1, 2, 3] and {d["total"] for d in done} == {3}
+    assert done[-1]["id"] == "b" and done[-1]["failed"]  # b waited for a, then broke
+    assert events[-2].data == {"n_chunks": 2}
+    assert events[-1].data == {"n_sources": len(result.report.sources)}
+    assert [e.t for e in events] == sorted(e.t for e in events)
+
+
+async def test_async_handlers_are_awaited(scripted, fake_store, fake_embedder):
+    seen = []
+
+    async def handler(event):
+        await asyncio.sleep(0)
+        seen.append(event.type)
+
+    await _orchestrator(_plan(("a", [])), fake_store, fake_embedder).run("question", handler)
+    assert seen == ["plan_ready", "worker_done", "synthesis_started", "report_ready"]
+
+
+async def test_a_broken_handler_does_not_break_the_run(scripted, fake_store, fake_embedder):
+    def handler(event):
+        raise RuntimeError("listener gone")
+
+    orch = _orchestrator(_plan(("a", [])), fake_store, fake_embedder)
+    result = await orch.run("question", handler)
+    assert result.error is None and result.report.text == "Report citing [1]."
+
+
+async def test_a_budget_stop_ends_with_an_error_event(scripted, fake_store, fake_embedder):
+    scripted.behaviour = {"a": "budget"}
+    events = []
+    orch = _orchestrator(_plan(("a", []), ("b", [])), fake_store, fake_embedder)
+    await orch.run("question", events.append)
+    assert events[-1].type == "error"
+    assert events[-1].data == {"message": "token budget 10 exceeded (11)"}
+    assert "report_ready" not in [e.type for e in events]
+
+
+async def test_a_crash_sends_an_error_event_and_still_raises(
+    scripted, fake_store, fake_embedder, monkeypatch
+):
+    async def broken_planner(*args, **kwargs):
+        raise RuntimeError("planner down")
+
+    monkeypatch.setattr(orchestrator_module, "plan_query", broken_planner)
+    events = []
+    with pytest.raises(RuntimeError, match="planner down"):
+        await _orchestrator(_plan(), fake_store, fake_embedder).run("question", events.append)
+    assert [(e.type, e.data) for e in events] == [("error", {"message": "planner down"})]
+
+
+async def test_closed_book_events(scripted):
+    events = []
+    orch = Orchestrator(UntouchableStore(), retrieval_strategy="closed_book", llm=FakeLLM("x"))
+    await orch.run("What is RRF?", events.append)
+    assert [e.type for e in events] == ["synthesis_started", "report_ready"]

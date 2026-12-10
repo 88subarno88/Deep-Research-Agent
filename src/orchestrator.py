@@ -19,13 +19,21 @@ settings (src/models/roles.py); `llm` overrides them all with one model.
 while building a frozen corpus, "frozen" for benchmarks on one. `plans` maps a
 question to the plan saved when its corpus was built; such a question skips
 the planner, so every strategy researches exactly the same sub-questions.
+
+`run(query, on_event=...)` reports progress as it goes, for the API's live
+stream: `plan_ready` (the sub-questions), `worker_done` (one per sub-question,
+as each finishes), `synthesis_started`, then exactly one of `report_ready` or
+`error`. Each event carries the seconds since the run started. The handler may
+be sync or async; if it raises, the error is logged and the run carries on.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
-from collections.abc import Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -63,6 +71,39 @@ STRATEGIES = ("closed_book", *RETRIEVAL_STRATEGIES)
 DEFAULT_STRATEGY = "hybrid"
 
 _CLOSED_BOOK_PROMPT = (Path(__file__).parent / "agents" / "prompts" / "closed_book.txt").read_text()
+
+
+EVENT_TYPES = ("plan_ready", "worker_done", "synthesis_started", "report_ready", "error")
+TERMINAL_EVENTS = ("report_ready", "error")
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    type: str  # one of EVENT_TYPES
+    data: dict
+    t: float  # seconds since the run started
+
+
+EventHandler = Callable[[ProgressEvent], Awaitable[None] | None]
+
+
+class _Emitter:
+    """Sends a run's events to its handler; a broken handler never breaks the run."""
+
+    def __init__(self, handler: EventHandler | None = None):
+        self.handler = handler
+        self.start = time.perf_counter()
+
+    async def __call__(self, type_: str, **data) -> None:
+        if self.handler is None:
+            return
+        event = ProgressEvent(type_, data, round(time.perf_counter() - self.start, 3))
+        try:
+            out = self.handler(event)
+            if inspect.isawaitable(out):
+                await out
+        except Exception:  # noqa: BLE001 - progress reporting is best effort
+            log.exception("progress handler failed on %s", type_)
 
 
 @dataclass
@@ -135,31 +176,48 @@ class Orchestrator:
             # and in a thread: loading takes seconds and would stall the event loop.
             await asyncio.to_thread(load_reranker)
 
-    async def run(self, query: str) -> RunResult:
+    async def run(self, query: str, on_event: EventHandler | None = None) -> RunResult:
         """One question, as its own trace: the result carries the trace id and
-        the time spent in each stage (src/observability.py)."""
+        the time spent in each stage (src/observability.py). `on_event` gets
+        the progress events listed in the module docstring."""
+        emit = _Emitter(on_event)
         with root_span("run", strategy=self.strategy, mode=self.mode, question=query) as root:
             trace_id = root.get_span_context().trace_id
             run_spans.watch(trace_id)
             try:
-                result = await self._run(query)
-            except BaseException:
+                result = await self._run(query, emit)
+            except BaseException as exc:
                 run_spans.pop(trace_id)
+                if isinstance(exc, Exception):  # not on cancellation
+                    await emit("error", message=str(exc) or type(exc).__name__)
                 raise
         result.trace_id = trace_id_hex(root)
         result.timings = stage_timings(run_spans.pop(trace_id))
+        if result.error:
+            await emit("error", message=result.error)
+        else:
+            await emit("report_ready", n_sources=len(result.report.sources))
         return result
 
-    async def _run(self, query: str) -> RunResult:
+    async def _run(self, query: str, emit: _Emitter) -> RunResult:
         cost = CostTracker()
         plan = Plan(subquestions=[])
         worker_results: list[WorkerResult] = []
         try:
             if self.closed_book:
+                await emit("synthesis_started", n_chunks=0)
                 report = await self._answer_closed_book(query, cost)
                 return RunResult(query, plan, [], report, cost.summary(), self.strategy)
             plan = await self.plan(query, cost)
-            worker_results = await self.run_workers(plan, cost)
+            await emit(
+                "plan_ready",
+                subquestions=[
+                    {"id": sq.id, "question": sq.question, "depends_on": list(sq.depends_on)}
+                    for sq in plan.subquestions
+                ],
+            )
+            worker_results = await self.run_workers(plan, cost, emit)
+            await emit("synthesis_started", n_chunks=sum(len(wr.chunks) for wr in worker_results))
             report = await synthesize(query, worker_results, self.models.synth, cost)
             return RunResult(query, plan, worker_results, report, cost.summary(), self.strategy)
         except BudgetExceeded as exc:
@@ -193,15 +251,19 @@ class Orchestrator:
         cost.record_llm(resp)
         return Report(text=resp.text, sources=[])
 
-    async def run_workers(self, plan: Plan, cost: CostTracker) -> list[WorkerResult]:
+    async def run_workers(
+        self, plan: Plan, cost: CostTracker, emit: _Emitter | None = None
+    ) -> list[WorkerResult]:
         """Run sub-questions in dependency waves; each wave runs concurrently.
 
         A worker that raises is logged and replaced by an empty result with a
         note, so one bad sub-question doesn't sink the report. BudgetExceeded
         is different: it cancels the rest of the wave and ends the run, and so
         do FetchForbidden (the frozen-corpus guarantee is broken) and
-        SourceUnavailable (a corpus build lost its web search).
+        SourceUnavailable (a corpus build lost its web search). Each finished
+        sub-question is reported as a `worker_done` event.
         """
+        emit = emit or _Emitter()
         worker = Worker(
             self.store,
             self.retriever,
@@ -215,16 +277,31 @@ class Orchestrator:
         by_id = {sq.id: sq for sq in plan.subquestions}
         pending = set(by_id)
 
-        async def guarded(question: str, prior: list[WorkerResult]) -> WorkerResult:
+        async def guarded(sid: str, prior: list[WorkerResult]) -> WorkerResult:
+            question = by_id[sid].question
             try:
-                return await worker.run(question, prior)
+                result = await worker.run(question, prior)
             except (BudgetExceeded, FetchForbidden, SourceUnavailable):
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate one sub-question's failure
                 log.exception("worker failed on %r", question)
-                return WorkerResult(
+                result = WorkerResult(
                     question, chunks=[], notes=[f"worker failed: {exc!r}"], failed=True
                 )
+            done.append(sid)
+            await emit(
+                "worker_done",
+                id=sid,
+                question=question,
+                n_chunks=len(result.chunks),
+                used_memory_only=result.used_memory_only,
+                failed=result.failed,
+                done=len(done),
+                total=len(by_id),
+            )
+            return result
+
+        done: list[str] = []
 
         # Topological waves: each pass runs every sub-question whose deps are done.
         while pending:
@@ -240,7 +317,7 @@ class Orchestrator:
                     tasks = {
                         sid: group.create_task(
                             guarded(
-                                by_id[sid].question,
+                                sid,
                                 [results[dep] for dep in by_id[sid].depends_on if dep in results],
                             )
                         )
