@@ -42,7 +42,7 @@ S('${EMBEDDING_MODEL}', device='cpu')"
 
 # ---- runtime ----
 FROM python:${PYTHON_VERSION}-slim
-# uid 1000: what Hugging Face Spaces run containers as.
+# Not root. uid 1000 is what hosts that pick the user themselves usually use.
 RUN useradd --create-home --uid 1000 app
 COPY --from=build /venv /venv
 # Writable by the app: the reranker, if `rerank` is used, downloads here.

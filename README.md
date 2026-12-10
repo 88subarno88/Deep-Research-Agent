@@ -13,6 +13,13 @@ an experiment: several retrieval strategies are each scored on the same 78
 questions ([datasheet](evals/DATASHEET.md)), and the results are compared in a
 table so you can see what each upgrade actually bought.
 
+![A question in the UI: the plan, two sub-questions searched in parallel, then a cited report with its sources, time and token count](docs/demo.gif)
+
+A real run on a laptop with the local `qwen2.5:7b`: the 62 seconds it took
+are sped up, the rest plays in real time. There is no public demo
+([why](docs/deploy.md#why-there-is-no-public-url)); `docker compose up` runs
+the whole thing ([how to run it](#how-to-run-it)).
+
 ---
 
 ## Headline result
@@ -539,7 +546,6 @@ deep-research-agent/
 ├── docker-compose.yml         # db + api + ui (or just the db: docker compose up -d db)
 ├── Dockerfile                 # one image for the API and UI: CPU torch, embedder baked in
 ├── docker/entrypoint.sh       # api | ui | all (both in one container) | healthcheck
-├── deploy/hf-space/           # the public demo: a Hugging Face Space on the GHCR image
 │
 ├── src/
 │   ├── config.py              # all settings in one place (models, keys, knobs)
@@ -620,7 +626,8 @@ deep-research-agent/
 │   └── integration/           # migrations, store, frozen mode, dump/restore on pgvector
 │
 ├── docs/adr/                  # architecture decision records
-├── docs/deploy.md             # hosting the demo: Neon, keys, the Space, checks
+├── docs/deploy.md             # running it yourself: compose, a server, public-demo limits
+├── docs/record_demo.py        # records docs/demo.gif from a real run in the UI
 ├── Makefile                   # check, tests, db, corpus, eval, reproduce, api
 └── .github/workflows/
     ├── ci.yml                 # lint, unit and integration tests on every push and PR
@@ -668,7 +675,7 @@ deep-research-agent/
 | Evaluation       | custom LLM-as-judge + deterministic citation check  |
 | API              | **FastAPI**, server-sent events, jobs in Postgres, slowapi rate limits |
 | UI               | Streamlit, as a client of the API                   |
-| Deployment       | Docker (one image, compose for db + api + ui), GHCR, a Hugging Face Space with Neon Postgres ([docs/deploy.md](docs/deploy.md)) |
+| Deployment       | Docker (one image, compose for db + api + ui), published to GHCR ([docs/deploy.md](docs/deploy.md)) |
 
 ---
 
@@ -682,8 +689,9 @@ docker compose up --build      # db, api and ui; then open http://localhost:8501
 ```
 On Linux, Ollama has to listen beyond localhost for the containers to reach it
 (`OLLAMA_HOST=0.0.0.0`), or run it in a container too (see the comments in
-`docker-compose.yml`). The image uses the CPU for the embedder; everything
-below runs the code directly, with the GPU.
+`docker-compose.yml`). To skip the build, use the published image
+([docs/deploy.md](docs/deploy.md#on-one-machine)). The image uses the CPU for
+the embedder; everything below runs the code directly, with the GPU.
 
 **1. Install dependencies** with [uv](https://docs.astral.sh/uv/), which creates
 `.venv/` and installs the exact versions in `uv.lock`:

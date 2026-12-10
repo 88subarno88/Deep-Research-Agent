@@ -1,7 +1,7 @@
 #!/bin/bash
 # What the container runs: `api` (default), `ui`, `all`, `healthcheck`, or any
-# command. `all` is for hosts that run one container with one public port
-# (a Hugging Face Space): the API on 127.0.0.1:8000, the UI on UI_PORT.
+# command. `all` is for hosts that run one container with one public port:
+# the API on 127.0.0.1:8000, the UI on UI_PORT.
 set -e
 case "${1:-api}" in
   api)
