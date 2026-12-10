@@ -1,8 +1,6 @@
-import asyncio
 import io
 import re
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -23,12 +21,13 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from app.api_client import ApiError, ResearchApi
 from evals import compare, timing
 from evals.generate import RUNS_DIR, read_outputs
 from evals.judge import RESULTS_DIR
+from src.config import settings
 from src.logging_setup import configure_logging
 from src.observability import STAGES
-from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator
 
 configure_logging()
 
@@ -277,26 +276,48 @@ def answer_to_md(question, answer, sources):
 # data
 
 
-async def _run_agent(question, provider, strategy):
-    orch = Orchestrator(provider=provider, retrieval_strategy=strategy)
-    await orch.setup()
-    try:
-        start = time.perf_counter()
-        res = await orch.run(question)
-        return {
-            "answer": res.report.text,
-            "sources": res.report.sources,
-            "cost": res.cost.get("cost_usd", 0.0),
-            "tokens": res.cost.get("total_tokens", 0),
-            "n_workers": len(res.worker_results),
-            "latency": time.perf_counter() - start,
-            "timings": res.timings,
-            "trace_id": res.trace_id,
-        }
-    finally:
-        if hasattr(orch, "store") and hasattr(orch.store, "close"):
-            await orch.store.close()
-        await orch.aclose()
+def _research(api: ResearchApi, question: str, strategy: str) -> dict:
+    """Submit the question to the API and show its progress until the report is in."""
+    job = api.submit(question, strategy)
+    with st.status("Queued...", expanded=True) as status:
+        bar = None
+        for event in api.events(job["id"]):
+            data = event.data
+            if event.type == "plan_ready":
+                status.update(label="Researching...")
+                st.write(f"**Plan** ({data['t']:.0f} s): {len(data['subquestions'])} sub-questions")
+                for sq in data["subquestions"]:
+                    after = f" (after {', '.join(sq['depends_on'])})" if sq["depends_on"] else ""
+                    st.caption(f"{sq['id']}: {sq['question']}{after}")
+                bar = st.progress(0.0)
+            elif event.type == "worker_done":
+                if bar is not None:
+                    bar.progress(data["done"] / data["total"])
+                source = "memory" if data.get("used_memory_only") else "the web"
+                found = f"{data['n_chunks']} passages from {source}"
+                outcome = "failed" if data["failed"] else found
+                st.write(f"{data['id']} done ({data['t']:.0f} s): {outcome}")
+            elif event.type == "synthesis_started":
+                status.update(label="Writing the report...")
+                st.write(f"Writing from {data['n_chunks']} passages ({data['t']:.0f} s)")
+            elif event.type == "report_ready":
+                status.update(label=f"Done in {data['t']:.0f} s", state="complete", expanded=False)
+            elif event.type == "error":
+                status.update(label="Failed", state="error")
+    job = api.job(job["id"])
+    if job["status"] != "done":
+        raise ApiError(job["error"] or "the job didn't finish")
+    result = job["result"]
+    return {
+        "answer": result["answer"],
+        "sources": result["sources"],
+        "cost": result["cost"].get("cost_usd", 0.0),
+        "tokens": result["cost"].get("total_tokens", 0),
+        "n_workers": len(result["workers"]),
+        "latency": job["run_s"],
+        "timings": result["timings"],
+        "trace_id": result["trace_id"],
+    }
 
 
 def _load_results(judge_slug):
@@ -332,33 +353,35 @@ def _judges():
 # UI: Ask a question
 
 with tab_run:
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        question = st.text_input("Your research question", "What is Reciprocal Rank Fusion?")
-    with col2:
-        provider = st.selectbox("Model provider", ["ollama", "gemini"])
-        strategy = st.selectbox(
-            "Retrieval strategy",
-            STRATEGIES,
-            index=STRATEGIES.index(DEFAULT_STRATEGY),
-            help="closed_book answers from the model alone, with no retrieval (the baseline).",
-        )
+    api = ResearchApi(settings.api_url)
+    try:
+        options = api.strategies()
+    except ApiError as e:
+        options = None
+        st.warning(f"The research API isn't reachable: {e}")
+        st.caption("Start it with `make api` (and the database with `make db`).")
 
-    if st.button("Research", type="primary"):
-        with st.spinner(
-            "Planning, retrieving, and synthesizing... "
-            "this can take a minute or two on a local model."
-        ):
+    if options:
+        col1, col2 = st.columns([3, 1])
+        with col1:
+            question = st.text_input("Your research question", "What is Reciprocal Rank Fusion?")
+        with col2:
+            strategy = st.selectbox(
+                "Retrieval strategy",
+                options["strategies"],
+                index=options["strategies"].index(options["default"]),
+                help="closed_book answers from the model alone, with no retrieval (the baseline).",
+            )
+        st.caption(f"API: {settings.api_url}. The model is the API's configured one.")
+
+        if st.button("Research", type="primary"):
             try:
-                st.session_state["last"] = {"question": question} | asyncio.run(
-                    _run_agent(question, provider, strategy)
+                st.session_state["last"] = {"question": question} | _research(
+                    api, question, strategy
                 )
-            except Exception as e:
+            except ApiError as e:
                 st.session_state.pop("last", None)
                 st.error(f"Run failed: {e}")
-                st.caption(
-                    "Check Postgres is up (docker compose up -d) and the model is reachable."
-                )
 
     if "last" in st.session_state:
         last = st.session_state["last"]
