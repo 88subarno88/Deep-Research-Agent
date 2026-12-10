@@ -1,0 +1,1470 @@
+{
+  "run_id": "20261210-085142-hybrid-ollama-2789ab4",
+  "run": {
+    "run_id": "20261210-085142-hybrid-ollama-2789ab4",
+    "created_at": "2026-12-10T08:51:42+00:00",
+    "command": "python -m evals.generate --strategy hybrid --type multi_hop",
+    "strategy": "hybrid",
+    "provider": "ollama",
+    "models": {
+      "planner": "ollama/qwen2.5:7b",
+      "grader": "ollama/qwen2.5:7b",
+      "synth": "ollama/qwen2.5:7b"
+    },
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "git": {
+      "commit": "2789ab4ba4cd4ac051d0a8bd60ed9bee744b89e7",
+      "dirty": false,
+      "allow_dirty": false
+    },
+    "dataset": {
+      "path": "evals/dataset.jsonl",
+      "sha256": "6aaf504d5972297fad4b32355ca538334ac64decb96eb16aecf5ddde204aaca7",
+      "questions": 12,
+      "limit": null,
+      "type": "multi_hop"
+    },
+    "corpus": {
+      "version": null,
+      "chunks_at_start": 0,
+      "chunks_at_end": 2811
+    },
+    "settings": {
+      "gemini_api_key": "",
+      "gemini_api_keys": "",
+      "tavily_api_key": "<set>",
+      "anthropic_api_key": "",
+      "openai_api_key": "",
+      "database_url": "postgresql://***@localhost:5433/dra_s13_live_false",
+      "primary_provider": "ollama",
+      "gemini_model": "gemini-2.5-flash",
+      "ollama_model": "qwen2.5:7b",
+      "ollama_base_url": "http://localhost:11434",
+      "anthropic_model": "claude-haiku-5-5",
+      "openai_base_url": "https://api.openai.com/v1",
+      "openai_model": "",
+      "openai_context_tokens": 128000,
+      "planner_model": "",
+      "grader_model": "",
+      "synth_model": "",
+      "judge_model": "",
+      "anthropic_effort": "medium",
+      "ollama_num_ctx": 12288,
+      "synth_max_output_tokens": 2048,
+      "embedding_model": "BAAI/bge-small-en-v1.5",
+      "embedding_dim": 384,
+      "embedding_query_prefix": "Represent this sentence for searching relevant passages: ",
+      "reranker_model": "BAAI/bge-reranker-base",
+      "reranker_device": "auto",
+      "embedding_device": "auto",
+      "chunk_size_tokens": 500,
+      "chunk_overlap_tokens": 50,
+      "max_page_chars": 200000,
+      "refetch_after_days": 7.0,
+      "scrape_concurrency": 5,
+      "retrieval_k": 5,
+      "overfetch_k": 20,
+      "rrf_k": 60,
+      "memory_hit_threshold": 0.78,
+      "max_subquestions": 6,
+      "max_corrective_retries": 1,
+      "dependency_passing": false,
+      "optional_source_timeout_s": 20.0,
+      "eval_concurrency": 1,
+      "max_tokens_per_query": 120000,
+      "log_level": "INFO",
+      "langfuse_public_key": "",
+      "langfuse_secret_key": "",
+      "langfuse_host": "http://localhost:3000"
+    },
+    "environment": {
+      "python": "3.12.3",
+      "uv_lock_sha256": "2724f20c11f655b6eca324f95533866fa7c385499d993576b9345e62cd18df1d"
+    },
+    "finished_at": "2026-12-10T09:06:15+00:00",
+    "outputs": 12
+  },
+  "judge": {
+    "spec": "claude-code/claude-haiku-5-5",
+    "provider": "claude-code",
+    "model": "claude-haiku-5-5",
+    "temperature": null,
+    "cost": {
+      "input_tokens": 630158,
+      "output_tokens": 38327,
+      "total_tokens": 668485,
+      "llm_calls": 93,
+      "tool_calls": 0,
+      "cost_usd": 0.082179,
+      "unpriced_calls": 0,
+      "json_failures": 0
+    },
+    "failures": 0
+  },
+  "judged_at": "2026-12-10T09:09:32+00:00",
+  "judge_code_commit": "2789ab4ba4cd4ac051d0a8bd60ed9bee744b89e7",
+  "aggregate": {
+    "questions": 12,
+    "errors": 0,
+    "error_rate": 0.0,
+    "citation_precision": {
+      "mean": 0.7436,
+      "n": 12
+    },
+    "citation_recall": {
+      "mean": 0.3,
+      "n": 10
+    },
+    "claim_count": {
+      "mean": 6,
+      "n": 12
+    },
+    "correctness": {
+      "mean": 0.5625,
+      "n": 12
+    },
+    "correctness_rating": {
+      "mean": 3.25,
+      "n": 12
+    },
+    "faithfulness": {
+      "mean": 0.7396,
+      "n": 12
+    },
+    "invalid_marker_rate": {
+      "mean": 0.0,
+      "n": 12
+    },
+    "latency_sec": {
+      "mean": 72.7425,
+      "n": 12
+    },
+    "unjudged_sentences": {
+      "mean": 0,
+      "n": 12
+    },
+    "unsupported_any": {
+      "mean": 0.6667,
+      "n": 12
+    }
+  },
+  "questions": [
+    {
+      "id": "q051",
+      "question": "Which benchmarks do both the ReAct paper and the Reflexion paper evaluate on?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 89.94,
+        "correctness": 0.0,
+        "correctness_rating": 1,
+        "correctness_reason": "The candidate wrongly concludes the two papers share no benchmarks and says Reflexion does not evaluate on ALFWorld, contradicting the reference, which identifies HotpotQA and ALFWorld as the shared benchmarks.",
+        "faithfulness": 0.75,
+        "unsupported_any": 1.0,
+        "claim_count": 4,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "Both the ReAct paper and the Reflexion paper evaluate on several benchmarks, but they do not share all of the same benchmarks.",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "The ReAct paper evaluates on HotpotQA, FEVER, ALFWorld, and WebShop [1, 4].",
+            "cites": [
+              1,
+              4
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The Reflexion paper, on the other hand, evaluates on HumanEval and MBPP (a standard Python code generation benchmark) [5, 7, 8].",
+            "cites": [
+              5,
+              7,
+              8
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              7
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Therefore, the benchmarks that both papers evaluate on are not explicitly stated in the provided context.",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "The ALFWorld benchmark is mentioned in the context of the ReAct paper [4], but there is no direct mention of it in the Reflexion paper context [5, 6, 7, 8, 9, 10].",
+            "cites": [
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              4
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Similarly, the HumanEval and MBPP benchmarks are mentioned in the context of the Reflexion paper [5, 7, 8, 9, 10], but there is no direct mention of them in the ReAct paper context [1, 4].",
+            "cites": [
+              1,
+              4,
+              5,
+              7,
+              8,
+              9,
+              10
+            ],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 1.0,
+        "citation_precision": 0.25,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q052",
+      "question": "Which retriever did the original RAG model (Lewis et al., 2020) use, and what encoder architecture does that retriever have?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 85.87,
+        "correctness": 0.75,
+        "correctness_rating": 4,
+        "correctness_reason": "The candidate correctly identifies DPR as the retriever and its bi-encoder architecture, matching the reference's main points, but omits the specific BERT-base encoders and inner-product scoring, and has stray citation markers.",
+        "faithfulness": 1.0,
+        "unsupported_any": 0.0,
+        "claim_count": 3,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "The original RAG model (Lewis et al., 2020) used the DPR (Dense Passage Retrieval) retriever [4].",
+            "cites": [
+              4
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              4
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This retriever is based on a bi-encoder architecture [4].",
+            "cites": [
+              4
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              4
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The generator used in the original RAG model was BART, a sequence-to-sequence model [1]. [1]",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 0.0,
+        "citation_precision": 1.0,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q053",
+      "question": "Given the 'Lost in the Middle' findings, where should a RAG system put its most relevant retrieved passages in the prompt?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 118.47,
+        "correctness": 0.75,
+        "correctness_rating": 4,
+        "correctness_reason": "The candidate gets the core point right: the most relevant passages should go at the beginning (and end) of the prompt because models use the middle least reliably. It adds an unsupported \"20-30% degradation\" figure and cites sources [2], [3], [6] that aren't verifiable here, but nothing contradicts the reference.",
+        "faithfulness": 0.8333333333333334,
+        "unsupported_any": 1.0,
+        "claim_count": 6,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "The 'Lost in the Middle' phenomenon significantly impacts the performance of RAG systems, particularly when relevant information is placed in the middle of the context.",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "According to [2], [3], and [6], language models tend to use information at the beginning and end of a long input more reliably than information in the middle.",
+            "cites": [
+              2,
+              3,
+              6
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2,
+              3,
+              6
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This effect can lead to a 20-30% degradation in model performance when relevant information is in the middle compared to when it is at the beginning or end [2].",
+            "cites": [
+              2
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "In RAG systems, the most relevant retrieved passages should be placed at the beginning and end of the prompt to maximize their visibility and utility.",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "This is because the model pays more attention to the beginning and end of the context, while the middle is often ignored [2], [3], [6].",
+            "cites": [
+              2,
+              3,
+              6
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2,
+              3,
+              6
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "For instance, if a relevant chunk is ranked fifth or twelfth among the retrieved passages, it is likely to be in the middle of the prompt, where the model is least likely to use it [6].",
+            "cites": [
+              6
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              6
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Therefore, to ensure that the most relevant retrieved passages are effectively utilized, RAG systems should prioritize placing these passages at the beginning and end of the prompt.",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "This strategy aligns with the findings that the primacy bias and recency bias are significant factors in model attention [2], [3], [6].",
+            "cites": [
+              2,
+              3,
+              6
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2,
+              3,
+              6
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 0.0,
+        "citation_precision": 1.0,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q054",
+      "question": "The original RAG paper reused an earlier dense retriever. By how much did that retriever beat BM25 on top-20 passage retrieval accuracy?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 72.18,
+        "correctness": 0.5,
+        "correctness_rating": 3,
+        "correctness_reason": "The candidate correctly identifies DPR and the 9 to 19 point top-20 gain over BM25, and the NQ figures (78.4 vs 59.1, a 19.3 gap) are consistent with the reference's range. However, it omits the SQuAD exception where BM25 stayed ahead, and its claim that DPR \"consistently\" outperforms BM25 contradicts that exception.",
+        "faithfulness": 1.0,
+        "unsupported_any": 0.0,
+        "claim_count": 5,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "The original RAG paper used a Dense Passage Retriever (DPR) that outperformed BM25 by 9 to 19 points on top-20 passage retrieval accuracy [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Specifically, on the Natural Questions test set, DPR achieved 78.4% top-20 accuracy, while BM25 managed 59.1% [9].",
+            "cites": [
+              9
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              9
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This difference corresponds to an absolute gain of 19.3 points [9].",
+            "cites": [
+              9
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              9
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The performance gap between DPR and BM25 is particularly noticeable for smaller k values, with DPR consistently outperforming BM25 [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "For instance, on the Natural Questions dataset, DPR's top-20 accuracy is 78.4%, compared to BM25's 59.1% [9].",
+            "cites": [
+              9
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              9
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 0.0,
+        "citation_precision": 1.0,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q055",
+      "question": "pgvector's HNSW index is based on Malkov and Yashunin's algorithm. What structure does that algorithm build, and what does pgvector's hnsw.ef_search setting control?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 122.82,
+        "correctness": 0.75,
+        "correctness_rating": 4,
+        "correctness_reason": "The candidate covers the reference's key points: a multi-layer small-world graph with sparse upper layers for coarse navigation and a dense bottom layer, and ef_search as the query-time candidate-list size (default 40) trading recall against speed. It adds extra detail on construction and LIMIT interaction that doesn't contradict the reference, though the \"2x LIMIT\" advice is unsupported by the reference and it never names the navigable small-world graph structure explicitly.",
+        "faithfulness": 0.75,
+        "unsupported_any": 1.0,
+        "claim_count": 8,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "HNSW (Hierarchical Navigable Small World) index builds a multi-layer graph where higher layers contain fewer, more spread-out nodes for fast coarse navigation, and lower layers contain all nodes for precise search [2].",
+            "cites": [
+              2
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The graph is constructed by assigning a random layer to each new vector, finding an entry point at the top layer, and then searching and connecting to the M closest neighbors at each layer down to layer 0 [2].",
+            "cites": [
+              2
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The `ef_search` setting in pgvector controls the query-time accuracy vs. speed tradeoff.",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "A higher `ef_search` value means the algorithm looks at more \"neighbors of neighbors\" in the graph before settling on its answer, which can improve recall but also increases query latency [10].",
+            "cites": [
+              10
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "The default value for `ef_search` in pgvector is 40, but it can be adjusted to 100 or higher for higher accuracy at the cost of slower queries [10, 7].",
+            "cites": [
+              7,
+              10
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              10
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The `ef_search` parameter does not auto-adjust to your `LIMIT` clause; if you write `LIMIT 100` but leave `ef_search = 40`, you will get back fewer than 100 rows because the candidate list itself only ever held 40 entries [11].",
+            "cites": [
+              11
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              11
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Therefore, it is recommended to keep `ef_search` at roughly 2x your expected `LIMIT` value to ensure you get the desired number of results [11].",
+            "cites": [
+              11
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              11
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The passages do not provide specific details on the exact mathematical formula for `ef_search`, but it is clear that a higher value leads to better recall but slower queries [10, 11].",
+            "cites": [
+              10,
+              11
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              11
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 0.0,
+        "citation_precision": 0.6666666666666666,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q056",
+      "question": "Using the constant from the original Reciprocal Rank Fusion paper, what RRF score does a document get if one retriever ranks it 1st and another ranks it 3rd?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 55.05,
+        "correctness": 1.0,
+        "correctness_rating": 5,
+        "correctness_reason": "The candidate uses k = 60 as in the original Cormack, Clarke, and Büttcher paper and computes 1/61 + 1/63 ≈ 0.0323, matching the reference's score and key steps; the extra attribution and explanation add no contradiction.",
+        "faithfulness": 0.3333333333333333,
+        "unsupported_any": 1.0,
+        "claim_count": 6,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "The constant \\( k \\) in the RRF formula is typically set to 60, as used in the original 2009 paper by Cormack, Clarke, and Büttcher [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This value is chosen to balance the contribution of top-ranked and lower-ranked documents.",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "For the given example, where one retriever ranks a document 1st and another ranks it 3rd, the RRF score can be calculated as follows:",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "For the first retriever, the document ranks 1st, so its contribution is:",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "\\[ \\frac{1}{60 + 1} = \\frac{1}{61} \\approx 0.0164 \\]",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "For the second retriever, the document ranks 3rd, so its contribution is:",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "\\[ \\frac{1}{60 + 3} = \\frac{1}{63} \\approx 0.0159 \\]",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "Adding these contributions together gives the total RRF score:",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "\\[ 0.0164 + 0.0159 = 0.0323 \\]",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "Thus, the RRF score for the document, given the ranks from the two retrievers, is approximately 0.0323 [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": null,
+        "citation_precision": 1.0,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q057",
+      "question": "Dense search ranks document A 1st and B 2nd; BM25 ranks B 1st and A 10th. Which document ranks first after Reciprocal Rank Fusion with k = 60?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 101.44,
+        "correctness": 0.5,
+        "correctness_rating": 3,
+        "correctness_reason": "The candidate reaches the correct answer (B ranks first), but it misreads the scenario by giving A a BM25 rank of 5th instead of 10th, so its A score (0.03177) and the B-vs-A comparison are wrong. The reference scores (A ≈ 0.0307, B ≈ 0.0325) are not reproduced, and the answer is padded with generic citations that add nothing.",
+        "faithfulness": 0.875,
+        "unsupported_any": 1.0,
+        "claim_count": 8,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "Reciprocal Rank Fusion (RRF) is used to combine the results of different retrieval methods, such as dense vector search and traditional keyword search [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The RRF score for a document is calculated by summing the contributions from each ranked list, where the contribution is given by 1 divided by (k + rank) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1,
+              3,
+              4,
+              5,
+              6,
+              10,
+              11,
+              12,
+              13
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The constant k is typically set to 60 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1,
+              3,
+              4,
+              5,
+              8,
+              10,
+              11,
+              12
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "In the given scenario, document A ranks 1st in dense search and 5th in BM25, while document B ranks 2nd in dense search and 1st in BM25 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "The RRF score for document A is calculated as follows: RRF(A) = 1/(60+1) + 1/(60+5) = 0.01639 + 0.01538 = 0.03177 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1,
+              3,
+              4,
+              5,
+              6,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "For document B, the RRF score is: RRF(B) = 1/(60+2) + 1/(60+1) = 0.01613 + 0.01639 = 0.03252 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1,
+              3,
+              4,
+              5,
+              6,
+              8,
+              10,
+              11,
+              12,
+              13
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Given these scores, document B ranks first after Reciprocal Rank Fusion with k = 60 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1,
+              3,
+              4,
+              5,
+              6,
+              8,
+              10,
+              11,
+              12,
+              13
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This is because its RRF score is higher than that of document A [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].",
+            "cites": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1,
+              3,
+              4,
+              5,
+              6,
+              8,
+              10,
+              11,
+              12,
+              13
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": null,
+        "citation_precision": 0.6730769230769231,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q058",
+      "question": "MTEB's retrieval tasks come from which earlier benchmark, and what is their main metric?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 62.89,
+        "correctness": 0.75,
+        "correctness_rating": 4,
+        "correctness_reason": "The candidate correctly identifies BEIR as the source of MTEB's retrieval tasks and nDCG@10 as the headline metric, matching the reference. It loses a point for hedging that the metric is \"not explicitly stated\" and for padding with extra metrics (Recall@k, MRR) and RAG framing that the reference does not mention.",
+        "faithfulness": 0.3333333333333333,
+        "unsupported_any": 1.0,
+        "claim_count": 6,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "MTEB's retrieval tasks come from the BEIR benchmark [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "BEIR is a retrieval-only benchmark that includes 18 datasets, focusing on the headline metric nDCG@10 [2].",
+            "cites": [
+              2
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "MTEB, on the other hand, is a broader embedding benchmark that covers eight task types, including retrieval, classification, clustering, reranking, semantic similarity, summarization, and bitext mining [2].",
+            "cites": [
+              2
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The main metric for MTEB's retrieval tasks is not explicitly stated in the provided context, but it can be inferred that MTEB uses metrics like nDCG@10 from BEIR, as BEIR is directly incorporated into MTEB's retrieval track [2].",
+            "cites": [
+              2
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "However, MTEB also uses other metrics relevant to retrieval, such as Recall@k, MRR, and NDCG@k [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "These metrics are important for evaluating retrieval systems in the context of RAG (Retrieval-Augmented Generation) [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 0.0,
+        "citation_precision": 0.3333333333333333,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q059",
+      "question": "DPR and Sentence-BERT are both bi-encoders. What did DPR do to train against many negative passages cheaply?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 66.73,
+        "correctness": 0.75,
+        "correctness_rating": 4,
+        "correctness_reason": "The candidate correctly identifies in-batch negatives (other questions' positive passages serve as negatives) and the added BM25 hard negative, matching the reference's main points, but it does not explicitly say the BM25 negatives are also shared as negatives across the batch, a minor omission; the extra gold-negative detail is consistent with DPR.",
+        "faithfulness": 0.8333333333333334,
+        "unsupported_any": 1.0,
+        "claim_count": 6,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "DPR used a training procedure that involved in-batch negative sampling to train against many negative passages cheaply [6, 10].",
+            "cites": [
+              6,
+              10
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              6
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Specifically, for each question in a mini-batch, DPR used the positive passages from all other questions in the same batch as in-batch negatives [6, 11].",
+            "cites": [
+              6,
+              11
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              6,
+              11
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This approach allowed DPR to reuse the negative examples already in the batch, making the training process more memory-efficient and reducing the computational cost.",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "Additionally, DPR included one BM25 hard negative, which was the highest-scoring BM25 passage that did not contain the answer string, and one gold negative (when available) as part of the training examples [11].",
+            "cites": [
+              11
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              11
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The combination of these different types of negatives helped the model learn to distinguish between relevant and irrelevant passages more effectively [11].",
+            "cites": [
+              11
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              11
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The use of in-batch negatives, along with BM25 hard negatives and gold negatives, was found to be more effective than using any single negative strategy alone [11].",
+            "cites": [
+              11
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              11
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 1.0,
+        "citation_precision": 0.8571428571428571,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q060",
+      "question": "Why do cosine similarity and dot product rank results the same for normalized embeddings, and which pgvector distance should you use for them?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 47.07,
+        "correctness": 0.25,
+        "correctness_rating": 2,
+        "correctness_reason": "The candidate correctly explains that for unit-length vectors the dot product equals cosine similarity, so the rankings match, but it gets the pgvector recommendation wrong: it presents <=> (cosine distance) as the appropriate choice, whereas the reference says to use inner product (<#>) for normalized vectors for best performance.",
+        "faithfulness": 1.0,
+        "unsupported_any": 0.0,
+        "claim_count": 10,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "Cosine similarity and dot product rank results the same for normalized embeddings because when vectors are unit normalized (||a|| = ||b|| = 1), the dot product reduces exactly to cosine similarity [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This is due to the formula for cosine similarity, which is defined as (a · b) / (||a|| × ||b||), and when both vectors are unit normalized, the formula simplifies to a · b [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "For normalized embeddings, the dot product and cosine similarity produce the same ranking of similarities [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This is because the denominator in the cosine similarity formula, which includes the magnitudes of the vectors, becomes 1 when the vectors are unit normalized, leaving the dot product as the sole determinant of similarity [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "When using pgvector for similarity search, the `<=>` operator is used for cosine distance, which measures the angle between vectors and ignores magnitude [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "This is the standard choice for normalized embeddings from modern language models like OpenAI, Cohere, and Voyage [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "For normalized embeddings, the `<#>` operator in pgvector can be used for the inner product, which is the negative dot product and is sensitive to both angle and magnitude [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "However, for normalized embeddings, the inner product will behave similarly to cosine similarity because the magnitude terms cancel out [1].",
+            "cites": [
+              1
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              1
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "In summary, for normalized embeddings, the dot product and cosine similarity produce the same ranking, and the `<=>` operator in pgvector is the appropriate choice for cosine distance [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The `<#>` operator can be used for the inner product, but it will also rank similar items the same as cosine similarity for normalized vectors [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 0.0,
+        "citation_precision": 1.0,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q061",
+      "question": "ReAct was evaluated on HotpotQA. What kind of questions does HotpotQA contain?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 15.62,
+        "correctness": 0.75,
+        "correctness_rating": 4,
+        "correctness_reason": "The candidate correctly captures that HotpotQA requires multi-document/multi-hop reasoning and includes comparison questions (yes/no comparing two entities), matching the reference's core points, though it omits that the questions are built from Wikipedia and annotated with supporting sentences.",
+        "faithfulness": 1.0,
+        "unsupported_any": 0.0,
+        "claim_count": 4,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "HotpotQA contains questions that require reasoning across two documents, and the questions cover a diverse variety of types [4].",
+            "cites": [
+              4
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              4
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "These include questions involving entities, locations, events, dates, and numbers, as well as yes/no questions that compare two entities [4].",
+            "cites": [
+              4
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              4
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "The dataset also includes questions that require bridge entity inference, entity comparison, and property-based reasoning [5].",
+            "cites": [
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              5
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Therefore, HotpotQA contains questions that are not limited to a single type of reasoning and can involve multiple steps to answer [5][4].",
+            "cites": [
+              4,
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              4,
+              5
+            ],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 1.0,
+        "citation_precision": 1.0,
+        "invalid_marker_rate": 0.0
+      }
+    },
+    {
+      "id": "q062",
+      "question": "pgvector suggests a starting number of IVFFlat lists and probes. For a table of 500,000 rows, what values does that give?",
+      "error": null,
+      "metrics": {
+        "latency_sec": 34.83,
+        "correctness": 0.0,
+        "correctness_rating": 1,
+        "correctness_reason": "The candidate gives lists = 707 (square root of rows), which contradicts the reference's rows/1000 rule giving 500 lists for 500,000 rows, and its probes value of 27 is derived from that wrong list count, whereas the reference gives about 22.",
+        "faithfulness": 0.16666666666666666,
+        "unsupported_any": 1.0,
+        "claim_count": 6,
+        "unjudged_sentences": 0,
+        "sentences": [
+          {
+            "sentence": "For a table of 500,000 rows, the recommended number of lists for IVFFlat can be calculated using the rule of thumb provided in the sources.",
+            "cites": [],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "According to [2] and [5], for tables larger than 1 million rows, the number of lists should be set to the square root of the number of rows.",
+            "cites": [
+              2,
+              5
+            ],
+            "claim": true,
+            "supported": true,
+            "supported_by": [
+              2
+            ],
+            "status": "judged"
+          },
+          {
+            "sentence": "Therefore, for 500,000 rows, the number of lists should be set to the square root of 500,000, which is approximately 707 [2].",
+            "cites": [
+              2
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "The number of probes should be set to a value that improves recall without significantly increasing query time.",
+            "cites": [],
+            "claim": false,
+            "supported": null,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "A good starting point is to set probes to the square root of the number of lists [4].",
+            "cites": [
+              4
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "Given that the number of lists is 707, the probes should be set to approximately 26.5, which can be rounded to 27 for practical purposes [4].",
+            "cites": [
+              4
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          },
+          {
+            "sentence": "To summarize, for a table of 500,000 rows, the recommended number of lists for IVFFlat is 707, and the number of probes should be set to around 27 [2, 4].",
+            "cites": [
+              2,
+              4
+            ],
+            "claim": true,
+            "supported": false,
+            "supported_by": [],
+            "status": "judged"
+          }
+        ],
+        "citation_recall": 0.0,
+        "citation_precision": 0.14285714285714285,
+        "invalid_marker_rate": 0.0
+      }
+    }
+  ]
+}

@@ -45,6 +45,12 @@ labels yet.
 - **Live answers take 41 s instead of 71 s** (median of 10 questions, p90
   63 s instead of 140 s), found and fixed with per-stage tracing
   ([details](#cost-and-latency)).
+- **Passing findings between sub-questions isn't a proven win, so it's off by
+  default.** Rewriting a dependent sub-question's query from what earlier ones
+  found raised correctness 0.68 → 0.76 (p = 0.04), but questions it can't
+  change rose by more, so that is run-to-run noise. What it measurably does is
+  retrieve slightly better chunks (nDCG@5 +0.04 to +0.06)
+  ([details](#dependency-passing)).
 
 The whole pipeline runs **locally** on one 6 GB laptop GPU, so the agent costs
 nothing in API fees. [What was wrong with the old numbers](#what-was-wrong-with-the-old-numbers)
@@ -182,6 +188,82 @@ BEIR; MRR looks at the top 10; nDCG@5 uses the 0–2 grades.
 rankings and labels in seconds ([evals/labels/retrieval/](evals/labels/retrieval/)).
 CI runs a regression gate on a mini corpus of 10 questions' pools: dense and
 hybrid search must keep their recorded scores (`make retrieval-gate`).
+
+### Dependency passing
+
+The planner marks some sub-questions as depending on others ("How does the
+second method rank passages?" needs to know which methods). Until now that only
+ordered the work: a dependent sub-question was searched exactly as written. With
+`DEPENDENCY_PASSING=true`, its first search query is rewritten from what its
+prerequisites found (their top 3 chunks), so it can name the method, paper or
+number it refers to. 62 of the 78 saved plans have such sub-questions (138 of
+254), across every question type.
+
+Frozen corpus v1, `hybrid`, all 78 questions, the flag off and on in turn,
+2 runs each:
+
+| | Off | On | Δ [95% CI] |
+|---|---|---|---|
+| Correctness | 0.68 | 0.76 | +0.08 [+0.03, +0.13], p = 0.04 (Holm) |
+| Faithfulness | 0.73 | 0.76 | +0.01 [−0.04, +0.04] |
+| Latency (s) | 48.1 | 52.9 | +4.8 [−0.1, +9.5] |
+
+| Correctness by type | definition (30) | comparison (26) | multi-hop (12) | unanswerable (10) |
+|---|---|---|---|---|
+| Off | 0.70 | 0.72 | 0.61 | 0.60 |
+| On | 0.72 | 0.76 | 0.76 | 0.85 |
+
+That looks like a win, and **it isn't one**. 16 of the 78 plans have no
+dependent sub-question, so the flag changes nothing for them: they retrieve
+exactly the same chunks either way (checked: 16 of 16). Yet their correctness
+rose *more*:
+
+| Questions | n | Δ correctness, on − off [95% CI] |
+|---|---|---|
+| with a dependent sub-question (the flag can change them) | 62 | +0.065 [+0.020, +0.119] |
+| without one (nothing changes: run-to-run noise) | 16 | +0.125 [+0.023, +0.250] |
+
+The 7B writer samples (temperature 0.1), so the same passages give different
+answers from run to run: on "What is the capital city of the moon?" it named a
+fictional city from a Star Trek wiki in both runs of one arm and said the
+sources don't cover it in both runs of the other. Two runs per arm average
+that out less than the confidence intervals assume (they resample questions,
+not runs), so a +0.08 shift in the arm means is within what chance produces
+here.
+
+What the flag does change is retrieval, and that can be measured without the
+writer. For every rewritten sub-question, its top 5 was scored against the top
+5 of the sub-question as asked, with the [retrieval labels](#retrieval-alone).
+The rewrites found 191 chunks no strategy had retrieved before; Claude Haiku
+graded them first, with the same prompt (91 answer the sub-question), so
+every scored chunk has a label:
+
+| Run | Rewritten sub-questions | Top 5 changed | Recall@5 as asked | Δ recall@5 [95% CI] | Δ nDCG@5 [95% CI] |
+|---|---|---|---|---|---|
+| 1 | 125 | 94% | 0.58 | +0.05 [−0.01, +0.12] | +0.06 [+0.01, +0.11] |
+| 2 | 126 | 92% | 0.59 | +0.03 [−0.03, +0.10] | +0.04 [−0.01, +0.09] |
+
+So the rewrites retrieve slightly better chunks, by less than reranking does
+(+0.10 recall@5 over `dense_only`), and, like reranking, not by enough to show
+in the answers of a 7B writer. **The flag stays off by default**: it adds an LLM
+call per dependent sub-question (about 5 s per question) for a retrieval gain
+the answers don't show.
+
+**Live check.** The corpus was built without the flag, so the rewritten
+queries could only find pages already fetched. Live, with a fresh empty memory
+for each arm, the 12 multi-hop questions went 0.56 → 0.73 (+0.17 [+0.06, +0.29],
+p = 0.07 after Holm): of the 11 with a dependent sub-question, 7 improved, 3
+didn't change and one got worse. That one shows how the rewrite can fail: asked for "the encoder
+architecture of the retriever identified in q1", it picked the wrong name from
+the findings (BART, RAG's generator, instead of its DPR retriever). Don't read
+much into this: one run per arm, the planner made new plans in each (only 4 of
+12 were identical), and in the "off" run 13 arXiv searches, in 5 questions,
+came back empty, which also explains its higher latency. It points the same way
+as the frozen comparison, and is no more conclusive.
+
+`python -m evals.dependency_eval report` recomputes the retrieval and placebo
+tables from the saved runs and labels; the judged results are in
+[evals/results/dependency_passing/](evals/results/dependency_passing/).
 
 ### How far to trust the judge
 
@@ -433,7 +515,9 @@ the same chunks.
 4. **Grade and correct.** A lightweight LLM call grades whether the retrieved
    context actually answers the sub-question. If it's weak, the worker rewrites
    the query and retries (a bounded number of times so it can't loop forever).
-   This is the "corrective RAG" idea.
+   This is the "corrective RAG" idea. With `DEPENDENCY_PASSING=true`, a
+   sub-question that depends on others first rewrites its search query from
+   what they found (off by default; [why](#dependency-passing)).
 5. **Synthesize.** The synthesizer writes the final cited report using only the
    retrieved context.
 6. **Evaluate.** When run through the harness, the answer is saved, then judged.
@@ -501,6 +585,8 @@ deep-research-agent/
 │   ├── corpus.py              # restore and verify a frozen corpus
 │   ├── timing.py              # seconds per stage, latency p50/p90, across runs
 │   ├── reranker_bench.py      # reranker speed and quality: CPU vs GPU, bge vs MiniLM
+│   ├── retrieval_eval.py      # retrieval alone: pooled rankings, labels, recall@5 / nDCG@5
+│   ├── dependency_eval.py     # dependency passing: retrieval gain and the placebo split
 │   ├── runs/                  # raw run outputs (gitignored)
 │   └── results/               # judged results of benchmark v1; legacy/ holds the old ones
 │
@@ -667,6 +753,14 @@ and set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (spans go to Langfuse's
 OTLP endpoint), or `OTEL_EXPORTER_OTLP_ENDPOINT` for any OpenTelemetry collector.
 Without them nothing leaves the machine.
 
+**9. Optional — dependency passing.** Set `DEPENDENCY_PASSING=true` in `.env`
+and a dependent sub-question's first search uses what its prerequisites found.
+Runs made with it are their own arm (`hybrid+deps` in the run id, `hybrid +deps`
+in the tables):
+```bash
+python -m evals.dependency_eval report <run_id> ... --results <result> ...
+```
+
 ### Development
 
 ```bash
@@ -747,6 +841,14 @@ That difference isn't significant after correcting for 19 tests. It cost 23 s
 per answer with the cross-encoder on the CPU, and costs under a second on the
 GPU.
 
+**Passing findings between sub-questions.** Rewriting a dependent
+sub-question's query from its prerequisites' findings raised correctness by
+0.08, with p = 0.04, and still isn't a win: the 16 questions it can't change
+rose by more. With a sampling 7B writer and two runs per arm, an apparently
+significant +0.08 is within run-to-run noise
+([details](#dependency-passing)). The retrieval gain behind it is real but
+small.
+
 **Retrieval made unanswerable questions worse.** Without retrieval the model
 handled them well (0.92); with passages on a nearby topic in front of it, it
 answers anyway more often (0.74–0.78). Only 10 such questions, so the intervals
@@ -822,6 +924,11 @@ embed changes are larger than that variation; the 3 s in synthesis isn't.
   sub-questions `hybrid` searched for. That decides which pages exist, not how
   they rank, but it is a reason to rebuild the corpus with another strategy
   before reading a small `hybrid` advantage into anything.
+- **Two runs per arm average out the writer's randomness less than the
+  intervals assume.** They resample questions, not runs. The dependency-passing
+  comparison shows the cost: a +0.08 correctness gain with p = 0.04 that a
+  placebo split puts down to chance. Comparisons between arms of two runs need
+  a check like that before they are believed.
 - **Citation recall is matched by site**, not by page: citing any arXiv paper
   counts for a required arXiv paper.
 
