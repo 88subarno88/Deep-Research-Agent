@@ -35,7 +35,7 @@ async def test_fresh_database_gets_every_migration_once(make_database):
             r["tablename"]
             for r in await conn.fetch("SELECT tablename FROM pg_tables WHERE schemaname='public'")
         }
-        assert {"sources", "documents", "chunks", "memory_meta"} <= tables
+        assert {"sources", "documents", "chunks", "memory_meta", "jobs", "job_events"} <= tables
         assert "query_cache" not in tables
     finally:
         await conn.close()

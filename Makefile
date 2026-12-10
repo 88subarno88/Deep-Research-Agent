@@ -5,7 +5,7 @@
 RUN ?= uv run --frozen
 
 .PHONY: check lint test test-integration retrieval-gate format db corpus corpus-restore corpus-verify \
-	eval eval-smoke reproduce label
+	eval eval-smoke reproduce label api
 
 # Benchmark knobs: make eval STRATEGY=rerank CORPUS=v1 JUDGE=ollama/qwen2.5:7b
 # The default judge is the benchmark's (Claude Haiku through a Claude Code
@@ -46,6 +46,11 @@ format:
 ## Start Postgres + pgvector and wait until it accepts connections.
 db:
 	docker compose up -d --wait
+
+## The research API on http://localhost:8000 (docs at /docs). Needs the database
+## and the configured model; see docs/adr/0005-api-and-jobs.md.
+api:
+	$(RUN) python -m src.api
 
 ## Build corpus $(CORPUS) from scratch: plan and fetch every question (hours),
 ## then pg_dump it to corpus/. Needs a clean tree, Ollama and the database.

@@ -1,0 +1,483 @@
+{
+ "started": "2026-12-10T10:06:07.881787+00:00",
+ "url": "http://localhost:8010",
+ "strategy": "hybrid",
+ "concurrency": 1,
+ "summary": {
+  "questions": 10,
+  "done": 10,
+  "first_event_s": {
+   "p50": 4.8,
+   "p95": 10.1
+  },
+  "latency_s": {
+   "p50": 43.6,
+   "p95": 90.4
+  },
+  "queued_s": {
+   "p50": 0.0,
+   "p95": 0.0
+  },
+  "run_s": {
+   "p50": 43.6,
+   "p95": 90.4
+  }
+ },
+ "rows": [
+  {
+   "id": "q001",
+   "type": "definition",
+   "strategy": "hybrid",
+   "job_id": "6a306171-ff98-40ce-85d9-b4823bd97a9b",
+   "status": "done",
+   "error": null,
+   "first_event_s": 5.174,
+   "latency_s": 66.5,
+   "queued_s": 0.003,
+   "run_s": 66.489,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 5.174,
+     "t": 5.16
+    },
+    {
+     "type": "worker_done",
+     "client_s": 14.286,
+     "t": 14.273
+    },
+    {
+     "type": "worker_done",
+     "client_s": 21.108,
+     "t": 21.096
+    },
+    {
+     "type": "worker_done",
+     "client_s": 40.81,
+     "t": 40.798
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 40.812,
+     "t": 40.802
+    },
+    {
+     "type": "report_ready",
+     "client_s": 66.5,
+     "t": 66.487
+    }
+   ]
+  },
+  {
+   "id": "q002",
+   "type": "comparison",
+   "strategy": "hybrid",
+   "job_id": "cc4deb9e-c028-4a4f-b212-a2161a85314c",
+   "status": "done",
+   "error": null,
+   "first_event_s": 11.629,
+   "latency_s": 62.835,
+   "queued_s": 0.002,
+   "run_s": 62.827,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 11.629,
+     "t": 11.62
+    },
+    {
+     "type": "worker_done",
+     "client_s": 18.327,
+     "t": 18.319
+    },
+    {
+     "type": "worker_done",
+     "client_s": 20.209,
+     "t": 20.199
+    },
+    {
+     "type": "worker_done",
+     "client_s": 20.239,
+     "t": 20.231
+    },
+    {
+     "type": "worker_done",
+     "client_s": 20.249,
+     "t": 20.239
+    },
+    {
+     "type": "worker_done",
+     "client_s": 36.595,
+     "t": 36.584
+    },
+    {
+     "type": "worker_done",
+     "client_s": 36.613,
+     "t": 36.606
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 36.615,
+     "t": 36.607
+    },
+    {
+     "type": "report_ready",
+     "client_s": 62.835,
+     "t": 62.825
+    }
+   ]
+  },
+  {
+   "id": "q003",
+   "type": "definition",
+   "strategy": "hybrid",
+   "job_id": "0980e3be-4d84-4b38-b91c-429cd86e196f",
+   "status": "done",
+   "error": null,
+   "first_event_s": 6.598,
+   "latency_s": 24.257,
+   "queued_s": 0.002,
+   "run_s": 24.248,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 6.598,
+     "t": 6.588
+    },
+    {
+     "type": "worker_done",
+     "client_s": 13.99,
+     "t": 13.982
+    },
+    {
+     "type": "worker_done",
+     "client_s": 14.006,
+     "t": 13.999
+    },
+    {
+     "type": "worker_done",
+     "client_s": 14.022,
+     "t": 14.014
+    },
+    {
+     "type": "worker_done",
+     "client_s": 14.037,
+     "t": 14.032
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 14.039,
+     "t": 14.033
+    },
+    {
+     "type": "report_ready",
+     "client_s": 24.257,
+     "t": 24.247
+    }
+   ]
+  },
+  {
+   "id": "q004",
+   "type": "definition",
+   "strategy": "hybrid",
+   "job_id": "f76d4525-77f6-42db-8be6-91cd9fcd0ee6",
+   "status": "done",
+   "error": null,
+   "first_event_s": 3.482,
+   "latency_s": 32.183,
+   "queued_s": 0.002,
+   "run_s": 32.173,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 3.482,
+     "t": 3.471
+    },
+    {
+     "type": "worker_done",
+     "client_s": 12.898,
+     "t": 12.888
+    },
+    {
+     "type": "worker_done",
+     "client_s": 12.914,
+     "t": 12.907
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 12.916,
+     "t": 12.908
+    },
+    {
+     "type": "report_ready",
+     "client_s": 32.183,
+     "t": 32.171
+    }
+   ]
+  },
+  {
+   "id": "q005",
+   "type": "comparison",
+   "strategy": "hybrid",
+   "job_id": "dc1647fd-30f8-47b4-a485-a9abc40caf0c",
+   "status": "done",
+   "error": null,
+   "first_event_s": 4.594,
+   "latency_s": 41.935,
+   "queued_s": 0.001,
+   "run_s": 41.928,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 4.594,
+     "t": 4.584
+    },
+    {
+     "type": "worker_done",
+     "client_s": 10.075,
+     "t": 10.069
+    },
+    {
+     "type": "worker_done",
+     "client_s": 12.175,
+     "t": 12.167
+    },
+    {
+     "type": "worker_done",
+     "client_s": 12.193,
+     "t": 12.187
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 12.195,
+     "t": 12.188
+    },
+    {
+     "type": "report_ready",
+     "client_s": 41.935,
+     "t": 41.927
+    }
+   ]
+  },
+  {
+   "id": "q006",
+   "type": "definition",
+   "strategy": "hybrid",
+   "job_id": "83c2b193-edb9-41e9-aa5f-728094c58592",
+   "status": "done",
+   "error": null,
+   "first_event_s": 3.035,
+   "latency_s": 42.456,
+   "queued_s": 0.001,
+   "run_s": 42.448,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 3.035,
+     "t": 3.026
+    },
+    {
+     "type": "worker_done",
+     "client_s": 9.162,
+     "t": 9.151
+    },
+    {
+     "type": "worker_done",
+     "client_s": 22.564,
+     "t": 22.557
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 22.566,
+     "t": 22.56
+    },
+    {
+     "type": "report_ready",
+     "client_s": 42.456,
+     "t": 42.447
+    }
+   ]
+  },
+  {
+   "id": "q007",
+   "type": "definition",
+   "strategy": "hybrid",
+   "job_id": "346ce618-5ed4-477d-9b5b-c04c8ecaddb6",
+   "status": "done",
+   "error": null,
+   "first_event_s": 2.624,
+   "latency_s": 44.814,
+   "queued_s": 0.002,
+   "run_s": 44.804,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 2.624,
+     "t": 2.613
+    },
+    {
+     "type": "worker_done",
+     "client_s": 12.61,
+     "t": 12.602
+    },
+    {
+     "type": "worker_done",
+     "client_s": 16.605,
+     "t": 16.596
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 16.607,
+     "t": 16.6
+    },
+    {
+     "type": "report_ready",
+     "client_s": 44.814,
+     "t": 44.802
+    }
+   ]
+  },
+  {
+   "id": "q008",
+   "type": "definition",
+   "strategy": "hybrid",
+   "job_id": "87e89655-9e8c-4ed7-aa0f-7afedbe1c15d",
+   "status": "done",
+   "error": null,
+   "first_event_s": 4.482,
+   "latency_s": 38.049,
+   "queued_s": 0.002,
+   "run_s": 38.04,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 4.482,
+     "t": 4.47
+    },
+    {
+     "type": "worker_done",
+     "client_s": 10.072,
+     "t": 10.061
+    },
+    {
+     "type": "worker_done",
+     "client_s": 10.097,
+     "t": 10.086
+    },
+    {
+     "type": "worker_done",
+     "client_s": 10.114,
+     "t": 10.106
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 10.117,
+     "t": 10.108
+    },
+    {
+     "type": "report_ready",
+     "client_s": 38.049,
+     "t": 38.038
+    }
+   ]
+  },
+  {
+   "id": "q009",
+   "type": "comparison",
+   "strategy": "hybrid",
+   "job_id": "db15cf9d-f6ef-4de1-a536-5122992f2f9b",
+   "status": "done",
+   "error": null,
+   "first_event_s": 4.946,
+   "latency_s": 52.795,
+   "queued_s": 0.002,
+   "run_s": 52.786,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 4.946,
+     "t": 4.935
+    },
+    {
+     "type": "worker_done",
+     "client_s": 15.393,
+     "t": 15.383
+    },
+    {
+     "type": "worker_done",
+     "client_s": 24.823,
+     "t": 24.812
+    },
+    {
+     "type": "worker_done",
+     "client_s": 24.843,
+     "t": 24.835
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 24.848,
+     "t": 24.837
+    },
+    {
+     "type": "report_ready",
+     "client_s": 52.795,
+     "t": 52.783
+    }
+   ]
+  },
+  {
+   "id": "q010",
+   "type": "definition",
+   "strategy": "hybrid",
+   "job_id": "671e5895-0235-40ce-9d1f-75815ce9e9dc",
+   "status": "done",
+   "error": null,
+   "first_event_s": 8.144,
+   "latency_s": 109.902,
+   "queued_s": 0.002,
+   "run_s": 109.897,
+   "events": [
+    {
+     "type": "plan_ready",
+     "client_s": 8.144,
+     "t": 8.134
+    },
+    {
+     "type": "worker_done",
+     "client_s": 20.373,
+     "t": 20.365
+    },
+    {
+     "type": "worker_done",
+     "client_s": 36.288,
+     "t": 36.28
+    },
+    {
+     "type": "worker_done",
+     "client_s": 61.53,
+     "t": 61.522
+    },
+    {
+     "type": "worker_done",
+     "client_s": 69.598,
+     "t": 69.59
+    },
+    {
+     "type": "worker_done",
+     "client_s": 75.538,
+     "t": 75.531
+    },
+    {
+     "type": "synthesis_started",
+     "client_s": 75.541,
+     "t": 75.534
+    },
+    {
+     "type": "report_ready",
+     "client_s": 109.902,
+     "t": 109.895
+    }
+   ]
+  }
+ ]
+}
