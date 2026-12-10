@@ -17,6 +17,7 @@ from src.agents.synthesizer import Report
 from src.agents.worker import WorkerResult
 from src.api.app import Services, create_app
 from src.api.runner import JobRunner, result_payload
+from src.config import settings
 from src.memory.store import Retrieved
 from src.orchestrator import Orchestrator, ProgressEvent, RunResult, _Emitter
 from tests.fakes import FakeLLM, InMemoryJobStore
@@ -65,7 +66,9 @@ class ScriptedOrchestrator:
         return result
 
 
-def make_client(orchestrator=None, *, jobs=None, max_concurrent=1, max_queued=20, setup_error=None):
+def make_client(
+    orchestrator=None, *, jobs=None, max_concurrent=1, max_queued=20, setup_error=None, search=None
+):
     jobs = jobs if jobs is not None else InMemoryJobStore()
     orchestrator = orchestrator or ScriptedOrchestrator()
     asked: list[str] = []
@@ -85,7 +88,7 @@ def make_client(orchestrator=None, *, jobs=None, max_concurrent=1, max_queued=20
             if jobs.fail:
                 raise ConnectionError("down")
 
-        return Services(jobs, runner, check_database, runner.aclose)
+        return Services(jobs, runner, check_database, runner.aclose, search)
 
     client = TestClient(create_app(services))
     client.jobs, client.orchestrator, client.strategies_asked = jobs, orchestrator, asked
@@ -384,3 +387,68 @@ def test_the_offered_strategies_can_be_limited(monkeypatch):
         assert rerank.status_code == 422 and "unknown strategy 'rerank'" in rerank.text
         job = client.post("/research", json={"question": "q"}).json()
         assert job["strategy"] == "closed_book"
+
+
+# Memory search
+
+
+def recording_search(chunks=None):
+    calls = []
+
+    async def search(query, strategy, k):
+        calls.append((query, strategy, k))
+        found = (
+            chunks
+            if chunks is not None
+            else [Retrieved(7, "RRF sums 1/(k + rank).", "https://rrf.example", "RRF", 0.03)]
+        )
+        return found[:k]
+
+    search.calls = calls
+    return search
+
+
+def test_memory_search_returns_passages_with_the_default_strategy():
+    search = recording_search()
+    with make_client(search=search) as client:
+        r = client.get("/memory/search", params={"q": "  what is RRF ", "k": 3})
+    assert r.status_code == 200
+    assert r.json() == {
+        "query": "what is RRF",
+        "strategy": "hybrid",
+        "results": [
+            {
+                "chunk_id": 7,
+                "content": "RRF sums 1/(k + rank).",
+                "source_url": "https://rrf.example",
+                "source_title": "RRF",
+                "score": 0.03,
+            }
+        ],
+    }
+    assert search.calls == [("what is RRF", "hybrid", 3)]
+
+
+def test_memory_search_takes_only_retrieval_strategies(monkeypatch):
+    with make_client(search=recording_search()) as client:
+        ok = client.get("/memory/search", params={"q": "x", "strategy": "rerank"})
+        assert ok.status_code == 200
+        for bad in ("closed_book", "bm25"):
+            r = client.get("/memory/search", params={"q": "x", "strategy": bad})
+            assert r.status_code == 422 and "unknown strategy" in r.json()["detail"]
+        # With only closed_book offered there is nothing to search with.
+        monkeypatch.setattr(settings, "api_strategies", "closed_book")
+        assert client.get("/memory/search", params={"q": "x"}).status_code == 503
+
+
+def test_memory_search_validates_the_query_and_k():
+    search = recording_search()
+    with make_client(search=search) as client:
+        for params in ({"q": ""}, {"q": "   "}, {"q": "x", "k": 0}, {"q": "x", "k": 21}):
+            assert client.get("/memory/search", params=params).status_code == 422, params
+    assert search.calls == []
+
+
+def test_memory_search_without_a_search_service_is_unavailable():
+    with make_client() as client:
+        assert client.get("/memory/search", params={"q": "x"}).status_code == 503

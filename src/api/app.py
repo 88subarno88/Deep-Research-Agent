@@ -6,6 +6,7 @@ The research API: submit a question, then poll it or stream its progress.
     GET  /research/{id}/stream   its progress as server-sent events, ending with
                                  `report_ready` or `error`; resumes from Last-Event-ID
     GET  /strategies             the retrieval strategies a job may use
+    GET  /memory/search?q=&k=    the passages in memory closest to q (no web, no LLM)
     GET  /health                 database reachable, jobs queued and running
 
 A question may be at most API_MAX_QUESTION_CHARS long, and each client IP may
@@ -27,7 +28,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -37,7 +38,8 @@ from slowapi.util import get_remote_address
 from src.api.jobs import JobEvent, JobStore, PgJobStore
 from src.api.runner import JobRunner, QueueFull
 from src.config import settings
-from src.memory.store import MemoryStore
+from src.memory.retrieval import RETRIEVAL_STRATEGIES
+from src.memory.store import MemoryStore, Retrieved
 from src.memory.store import store as default_store
 from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, TERMINAL_EVENTS, Orchestrator
 
@@ -69,12 +71,17 @@ class Orchestrators:
             await orchestrator.aclose()
 
 
+# (query, retrieval strategy, k) -> the top k passages in memory
+Search = Callable[[str, str, int], Awaitable[list[Retrieved]]]
+
+
 @dataclass
 class Services:
     jobs: JobStore
     runner: JobRunner
     check_database: Callable[[], Awaitable[None]]
     close: Callable[[], Awaitable[None]]
+    search: Search | None = None
 
 
 async def default_services() -> Services:
@@ -105,13 +112,17 @@ async def default_services() -> Services:
         pool = await store.connect()
         await pool.fetchval("SELECT 1")
 
+    async def search(query: str, strategy: str, k: int) -> list[Retrieved]:
+        orchestrator = await orchestrators.get(strategy)
+        return (await orchestrator.retriever.retrieve(query, strategy, k)).chunks
+
     async def close() -> None:
         warming.cancel()
         await runner.aclose()
         await orchestrators.aclose()
         await store.close()
 
-    return Services(jobs, runner, check_database, close)
+    return Services(jobs, runner, check_database, close, search)
 
 
 def offered_strategies() -> list[str]:
@@ -123,6 +134,11 @@ def offered_strategies() -> list[str]:
 def default_strategy() -> str:
     offered = offered_strategies()
     return DEFAULT_STRATEGY if DEFAULT_STRATEGY in offered else offered[0]
+
+
+def retrieval_strategies() -> list[str]:
+    """The offered strategies that search memory (all but closed_book)."""
+    return [s for s in offered_strategies() if s in RETRIEVAL_STRATEGIES]
 
 
 class ResearchRequest(BaseModel):
@@ -250,6 +266,39 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
     @app.get("/strategies")
     async def strategies() -> dict:
         return {"strategies": offered_strategies(), "default": default_strategy()}
+
+    @app.get("/memory/search")
+    async def search_memory(
+        request: Request,
+        q: str = Query(min_length=1, max_length=settings.api_max_question_chars),
+        k: int = Query(5, ge=1, le=settings.overfetch_k),
+        strategy: str | None = None,
+    ) -> dict:
+        svc = get_services(request)
+        offered = retrieval_strategies()
+        if svc.search is None or not offered:
+            raise HTTPException(503, "memory search isn't available here")
+        if strategy is None:
+            strategy = default_strategy() if default_strategy() in offered else offered[0]
+        elif strategy not in offered:
+            raise HTTPException(422, f"unknown strategy {strategy!r}; expected one of {offered}")
+        if not q.strip():
+            raise HTTPException(422, "the query is empty")
+        chunks = await svc.search(q.strip(), strategy, k)
+        return {
+            "query": q.strip(),
+            "strategy": strategy,
+            "results": [
+                {
+                    "chunk_id": c.chunk_id,
+                    "content": c.content,
+                    "source_url": c.source_url,
+                    "source_title": c.source_title,
+                    "score": c.score,
+                }
+                for c in chunks
+            ],
+        }
 
     @app.get("/health")
     async def health(request: Request):
