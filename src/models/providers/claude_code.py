@@ -99,15 +99,27 @@ class ClaudeCodeProvider(Provider):
         if data.get("stop_reason") == "refusal":
             log.warning("%s declined the request", self.model)
 
-        # Every model the call used (Claude Code may make small helper calls).
+        # The requested model's own call, from `usage`. `modelUsage` adds Claude
+        # Code's helper calls: in -p mode it also sends the whole prompt to
+        # Haiku, which roughly doubled a call's input tokens and was then priced
+        # as the requested model. Through the API that call wouldn't happen.
         usage = data.get("modelUsage") or {}
-        input_tokens = sum(
-            u.get("inputTokens", 0)
-            + u.get("cacheReadInputTokens", 0)
-            + u.get("cacheCreationInputTokens", 0)
-            for u in usage.values()
-        )
-        output_tokens = sum(u.get("outputTokens", 0) for u in usage.values())
+        main = data.get("usage")
+        if main:
+            input_tokens = (
+                main.get("input_tokens", 0)
+                + main.get("cache_read_input_tokens", 0)
+                + main.get("cache_creation_input_tokens", 0)
+            )
+            output_tokens = main.get("output_tokens", 0)
+        else:  # an older claude without `usage`: every model's tokens
+            input_tokens = sum(
+                u.get("inputTokens", 0)
+                + u.get("cacheReadInputTokens", 0)
+                + u.get("cacheCreationInputTokens", 0)
+                for u in usage.values()
+            )
+            output_tokens = sum(u.get("outputTokens", 0) for u in usage.values())
         # The model that actually ran, so its tokens are priced at API list
         # rates. (On a subscription they aren't billed per token.)
         ran = max(usage, key=lambda m: usage[m].get("outputTokens", 0)) if usage else self.model

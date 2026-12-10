@@ -187,11 +187,18 @@ async def test_claude_code_cli(monkeypatch):
     assert json.loads(args[args.index("--json-schema") + 1]) == strict_schema(GraderVerdict)
     # The validated object comes back as structured_output.
     assert verdict == GraderVerdict.model_validate(rec["stdout"]["structured_output"])
-    usage = rec["stdout"]["modelUsage"]["claude-haiku-5-5"]
+    # Tokens are the requested call's (`usage`). modelUsage also holds Claude
+    # Code's own helper call over the same prompt (here 1,224 more input
+    # tokens, under the same model), which the API wouldn't make.
+    usage = rec["stdout"]["usage"]
     assert cost.input_tokens == (
-        usage["inputTokens"] + usage["cacheReadInputTokens"] + usage["cacheCreationInputTokens"]
+        usage["input_tokens"]
+        + usage["cache_read_input_tokens"]
+        + usage["cache_creation_input_tokens"]
     )
-    assert cost.output_tokens == usage["outputTokens"]
+    assert cost.output_tokens == usage["output_tokens"]
+    everything = rec["stdout"]["modelUsage"]["claude-haiku-5-5"]
+    assert everything["inputTokens"] > usage["input_tokens"]
 
 
 @pytest.mark.parametrize("name", ["ollama", "openai", "gemini", "anthropic", "claude_code"])
