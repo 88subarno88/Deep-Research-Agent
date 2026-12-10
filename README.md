@@ -536,7 +536,10 @@ deep-research-agent/
 ├── uv.lock                    # exact pinned versions (uv sync)
 ├── requirements.txt           # the same pins exported for pip
 ├── .env.example               # which keys to set (copy to .env)
-├── docker-compose.yml         # one command to start Postgres + pgvector
+├── docker-compose.yml         # db + api + ui (or just the db: docker compose up -d db)
+├── Dockerfile                 # one image for the API and UI: CPU torch, embedder baked in
+├── docker/entrypoint.sh       # api | ui | all (both in one container) | healthcheck
+├── deploy/hf-space/           # the public demo: a Hugging Face Space on the GHCR image
 │
 ├── src/
 │   ├── config.py              # all settings in one place (models, keys, knobs)
@@ -617,8 +620,11 @@ deep-research-agent/
 │   └── integration/           # migrations, store, frozen mode, dump/restore on pgvector
 │
 ├── docs/adr/                  # architecture decision records
-├── Makefile                   # check, tests, db, corpus, eval, reproduce
-└── .github/workflows/ci.yml   # lint, unit and integration tests on every push and PR
+├── docs/deploy.md             # hosting the demo: Neon, keys, the Space, checks
+├── Makefile                   # check, tests, db, corpus, eval, reproduce, api
+└── .github/workflows/
+    ├── ci.yml                 # lint, unit and integration tests on every push and PR
+    └── docker.yml             # build the image on PRs; push it to GHCR on version tags
 ```
 
 ### What the most important files do
@@ -662,10 +668,22 @@ deep-research-agent/
 | Evaluation       | custom LLM-as-judge + deterministic citation check  |
 | API              | **FastAPI**, server-sent events, jobs in Postgres, slowapi rate limits |
 | UI               | Streamlit, as a client of the API                   |
+| Deployment       | Docker (one image, compose for db + api + ui), GHCR, a Hugging Face Space with Neon Postgres ([docs/deploy.md](docs/deploy.md)) |
 
 ---
 
 ## How to run it
+
+**The quickest way: Docker.** With Docker and an Ollama on this machine (or a
+cloud model's key in `.env`):
+```bash
+cp .env.example .env           # add TAVILY_API_KEY, and a model if not Ollama
+docker compose up --build      # db, api and ui; then open http://localhost:8501
+```
+On Linux, Ollama has to listen beyond localhost for the containers to reach it
+(`OLLAMA_HOST=0.0.0.0`), or run it in a container too (see the comments in
+`docker-compose.yml`). The image uses the CPU for the embedder; everything
+below runs the code directly, with the GPU.
 
 **1. Install dependencies** with [uv](https://docs.astral.sh/uv/), which creates
 `.venv/` and installs the exact versions in `uv.lock`:
@@ -701,7 +719,7 @@ provider's default model. Each run's manifest records the model of every role.
 
 **3. Start the database** (Postgres + pgvector, one command):
 ```bash
-docker compose up -d
+docker compose up -d db
 ```
 
 **4. Install a local model** (only needed for the local/free path):
@@ -794,7 +812,7 @@ python -m evals.dependency_eval report <run_id> ... --results <result> ...
 
 ```bash
 make check             # ruff lint + format check + unit tests (what CI runs)
-make test-integration  # tests against real Postgres + pgvector (docker compose up -d first)
+make test-integration  # tests against real Postgres + pgvector (docker compose up -d db first)
 make format            # fix formatting and auto-fixable lint findings
 make eval-smoke        # generate, judge and compare 5 questions on corpus v1
                        # (make eval-smoke CORPUS= runs them live instead)

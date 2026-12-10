@@ -110,3 +110,45 @@ def test_an_unknown_job_stream_is_an_api_error():
     api = api_with(lambda r: httpx.Response(404, json={"detail": f"no job {JOB}"}))
     with pytest.raises(ApiError, match="no job"):
         list(api.events(JOB))
+
+
+@pytest.mark.parametrize(
+    ("forwarded", "peer", "expected"),
+    # Public resolvers' addresses: the documentation ranges (203.0.113.0/24, ...)
+    # aren't global addresses, so they'd be skipped like private ones.
+    [
+        ("", None, None),  # localhost
+        ("", "8.8.8.8", "8.8.8.8"),
+        ("8.8.8.8", "10.0.0.2", "8.8.8.8"),  # behind a private proxy
+        ("9.9.9.9, 8.8.8.8", "10.0.0.2", "8.8.8.8"),  # spoofed first entry
+        ("8.8.8.8, 10.1.2.3, 172.16.0.5", "10.0.0.2", "8.8.8.8"),  # several hops
+        ("not-an-ip, 2001:db8::1, 2606:4700::1111", "10.0.0.2", "2606:4700::1111"),
+        ("10.0.0.7", "127.0.0.1", None),
+    ],
+)
+def test_visitor_ip_is_the_rightmost_public_address(forwarded, peer, expected):
+    from app.api_client import visitor_ip
+
+    headers = {"x-forwarded-for": forwarded} if forwarded else {}
+    assert visitor_ip(headers, peer) == expected
+
+
+def test_submit_forwards_the_visitors_address():
+    seen = {}
+
+    def handler(request):
+        seen["xff"] = request.headers.get("x-forwarded-for")
+        return httpx.Response(202, json={"id": JOB})
+
+    api_with(handler).submit("q", "hybrid", client_ip="203.0.113.9")
+    assert seen["xff"] == "203.0.113.9"
+    api_with(handler).submit("q", "hybrid")
+    assert seen["xff"] is None
+
+
+def test_a_429_shows_the_apis_own_reason():
+    response = httpx.Response(
+        429, headers={"retry-after": "3600"}, json={"detail": "The demo has answered enough"}
+    )
+    with pytest.raises(ApiError, match=r"The demo has answered enough; try again in 3600 s\."):
+        api_with(lambda request: response).submit("q", "hybrid")

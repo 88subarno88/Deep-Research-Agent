@@ -1,8 +1,29 @@
-# One command to stand up the memory plane:  docker compose up -d
-# Brings up Postgres with the pgvector extension preinstalled.
+# The whole system:   docker compose up --build    (UI on http://localhost:8501)
+# Only the database:  docker compose up -d db      (for running the code from .venv)
 #
-# The host port defaults to 5433 so it doesn't clash with a local Postgres on
-# 5432. Override it with DRA_DB_PORT and keep DATABASE_URL in .env in step.
+# Services: db (Postgres + pgvector), api (the research API, src/api/) and ui
+# (Streamlit, a client of the API), all from the one Dockerfile. Keys and model
+# choices come from .env (optional; see .env.example), read by the API only;
+# the database address and the API address are set here, for the containers'
+# network.
+#
+# The model: by default the API uses an Ollama running on this machine, at
+# host.docker.internal:11434. On Linux, Ollama listens only on 127.0.0.1 unless
+# told otherwise; make it listen for containers too (OLLAMA_HOST=0.0.0.0 in its
+# service environment), or run Ollama in a container instead:
+#   DRA_OLLAMA_URL=http://ollama:11434 docker compose --profile ollama up --build
+#   docker compose exec ollama ollama pull qwen2.5:7b
+# (that container has no GPU unless you add one), or set a cloud model in .env.
+#
+# Host ports: DRA_DB_PORT (5433, so it doesn't clash with a local Postgres),
+# DRA_API_PORT (8000) and DRA_UI_PORT (8501). Keep DATABASE_URL in .env in step
+# with DRA_DB_PORT for code run outside Docker.
+
+x-app: &app
+  build: .
+  image: deep-research-agent:local
+  restart: unless-stopped
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -20,5 +41,41 @@ services:
       timeout: 5s
       retries: 5
 
+  api:
+    <<: *app
+    command: api
+    # Only the API reads .env: it holds the keys, which the UI never needs.
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATABASE_URL: postgresql://research:research@db:5432/research
+      OLLAMA_BASE_URL: ${DRA_OLLAMA_URL:-http://host.docker.internal:11434}
+    ports:
+      - "${DRA_API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  ui:
+    <<: *app
+    command: ui
+    environment:
+      API_URL: http://api:8000
+    ports:
+      - "${DRA_UI_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  ollama:
+    image: ollama/ollama:0.40.21
+    profiles: [ollama]
+    volumes:
+      - dra_ollama:/root/.ollama
+
 volumes:
   dra_pgdata:
+  dra_ollama:

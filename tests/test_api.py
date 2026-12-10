@@ -333,3 +333,54 @@ def test_questions_have_a_maximum_length(monkeypatch):
         assert too_long.status_code == 422 and "at most 20" in too_long.text
         # Surrounding whitespace doesn't count.
         assert client.post("/research", json={"question": f"  {'y' * 20}  "}).status_code == 202
+
+
+def test_a_global_limit_caps_everyone_together(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "api_rate_limit", "10/minute")
+    monkeypatch.setattr(settings, "api_global_rate_limit", "2/day")
+    with make_client() as client:
+        visitors = ["198.51.100.1", "198.51.100.2", "198.51.100.3"]
+        codes = [
+            client.post(
+                "/research", json={"question": "q"}, headers={"X-Forwarded-For": ip}
+            ).status_code
+            for ip in visitors
+        ]
+        # TestClient's address isn't a trusted proxy, so these all count as one
+        # client; the per-IP limit (10) isn't reached, the global one (2) is.
+        assert codes == [202, 202, 429]
+
+
+def test_a_limit_says_which_limit_it_is(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "api_rate_limit", "1/minute")
+    with make_client() as client:
+        client.post("/research", json={"question": "a"})
+        limited = client.post("/research", json={"question": "b"})
+        assert limited.json() == {"detail": "Too many questions from your address"}
+        assert limited.headers["retry-after"] and limited.headers["x-ratelimit-limit"] == "1"
+
+    monkeypatch.setattr(settings, "api_rate_limit", "10/minute")
+    monkeypatch.setattr(settings, "api_global_rate_limit", "1/day")
+    with make_client() as client:
+        client.post("/research", json={"question": "a"})
+        detail = client.post("/research", json={"question": "b"}).json()["detail"]
+        assert detail.startswith("The demo has answered as many questions")
+
+
+def test_the_offered_strategies_can_be_limited(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "api_strategies", "closed_book, dense_only")
+    with make_client() as client:
+        assert client.get("/strategies").json() == {
+            "strategies": ["closed_book", "dense_only"],
+            "default": "closed_book",  # hybrid isn't offered
+        }
+        rerank = client.post("/research", json={"question": "q", "strategy": "rerank"})
+        assert rerank.status_code == 422 and "unknown strategy 'rerank'" in rerank.text
+        job = client.post("/research", json={"question": "q"}).json()
+        assert job["strategy"] == "closed_book"

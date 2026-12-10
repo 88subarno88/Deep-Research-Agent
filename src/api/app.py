@@ -9,7 +9,8 @@ The research API: submit a question, then poll it or stream its progress.
     GET  /health                 database reachable, jobs queued and running
 
 A question may be at most API_MAX_QUESTION_CHARS long, and each client IP may
-submit API_RATE_LIMIT questions (429 beyond it, with Retry-After).
+submit API_RATE_LIMIT questions, and everyone together API_GLOBAL_RATE_LIMIT
+(429 beyond either, with Retry-After). API_STRATEGIES limits the strategies.
 
 Run it with `make api` (uvicorn on port 8000). Jobs run in this process, a
 bounded number at a time (src/api/runner.py); jobs and events live in Postgres
@@ -113,9 +114,20 @@ async def default_services() -> Services:
     return Services(jobs, runner, check_database, close)
 
 
+def offered_strategies() -> list[str]:
+    """The strategies this API offers (API_STRATEGIES; all when unset)."""
+    wanted = {s.strip() for s in settings.api_strategies.split(",") if s.strip()}
+    return [s for s in STRATEGIES if not wanted or s in wanted]
+
+
+def default_strategy() -> str:
+    offered = offered_strategies()
+    return DEFAULT_STRATEGY if DEFAULT_STRATEGY in offered else offered[0]
+
+
 class ResearchRequest(BaseModel):
     question: str = Field(min_length=1)
-    strategy: str = DEFAULT_STRATEGY
+    strategy: str | None = Field(default=None, validate_default=True)
 
     @field_validator("question")
     @classmethod
@@ -132,9 +144,11 @@ class ResearchRequest(BaseModel):
 
     @field_validator("strategy")
     @classmethod
-    def _known_strategy(cls, value: str) -> str:
-        if value not in STRATEGIES:
-            raise ValueError(f"unknown strategy {value!r}; expected one of {list(STRATEGIES)}")
+    def _offered_strategy(cls, value: str | None) -> str:
+        if value is None:
+            return default_strategy()
+        if value not in offered_strategies():
+            raise ValueError(f"unknown strategy {value!r}; expected one of {offered_strategies()}")
         return value
 
 
@@ -149,6 +163,19 @@ def _last_event_id(value: str | None) -> int:
         return max(int(value or 0), 0)
     except ValueError:
         return 0
+
+
+def _everyone(request: Request) -> str:
+    return "everyone"
+
+
+async def _rate_limited(request: Request, exc: RateLimitExceeded) -> Response:
+    """429 with the limit's own message, and slowapi's Retry-After and X-RateLimit headers."""
+    headers = _rate_limit_exceeded_handler(request, exc).headers
+    keep = {
+        k: v for k, v in headers.items() if k.lower().startswith(("retry-after", "x-ratelimit"))
+    }
+    return JSONResponse({"detail": exc.detail}, status_code=429, headers=keep)
 
 
 def create_app(services: Callable[[], Awaitable[Services]] = default_services) -> FastAPI:
@@ -168,13 +195,11 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
     # Per client IP, in this process's memory: each app counts on its own.
     limiter = Limiter(key_func=get_remote_address, headers_enabled=True)
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    app.add_exception_handler(RateLimitExceeded, _rate_limited)
 
     def get_services(request: Request) -> Services:
         return request.app.state.services
 
-    @app.post("/research", status_code=202)
-    @limiter.limit(lambda: settings.api_rate_limit)
     async def submit(body: ResearchRequest, request: Request, response: Response) -> dict:
         svc = get_services(request)
         try:
@@ -185,6 +210,18 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
         return job.to_dict() | {
             "links": {"self": f"/research/{job.id}", "stream": f"/research/{job.id}/stream"}
         }
+
+    limited = limiter.limit(
+        lambda: settings.api_rate_limit,
+        error_message="Too many questions from your address",
+    )(submit)
+    if settings.api_global_rate_limit:
+        limited = limiter.limit(
+            settings.api_global_rate_limit,
+            key_func=_everyone,
+            error_message="The demo has answered as many questions as it can for now",
+        )(limited)
+    app.post("/research", status_code=202)(limited)
 
     async def _job_or_404(svc: Services, job_id: uuid.UUID):
         job = await svc.jobs.get(str(job_id))
@@ -212,7 +249,7 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
 
     @app.get("/strategies")
     async def strategies() -> dict:
-        return {"strategies": list(STRATEGIES), "default": DEFAULT_STRATEGY}
+        return {"strategies": offered_strategies(), "default": default_strategy()}
 
     @app.get("/health")
     async def health(request: Request):

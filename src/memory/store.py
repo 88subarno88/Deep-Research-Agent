@@ -37,7 +37,7 @@ class EmbeddingModelMismatch(RuntimeError):
         super().__init__(
             f"memory holds vectors from {stored}, but EMBEDDING_MODEL is {configured}. "
             "Vectors from different models can't be compared. Use the old model, or "
-            "start with empty memory: docker compose down -v && docker compose up -d"
+            "start with empty memory: docker compose down -v && docker compose up -d db"
         )
         self.stored = stored
         self.configured = configured
@@ -59,8 +59,15 @@ class MemoryStore:
 
     async def connect(self):
         if self._pool is None:
+            # Idle connections close after a minute: a serverless Postgres
+            # (Neon) suspends after 5 idle minutes and drops them, and a pool
+            # would hand out the dead connection.
             self._pool = await asyncpg.create_pool(
-                self.dsn, min_size=1, max_size=5, init=self._init_conn
+                self.dsn,
+                min_size=1,
+                max_size=5,
+                init=self._init_conn,
+                max_inactive_connection_lifetime=60,
             )
         return self._pool
 

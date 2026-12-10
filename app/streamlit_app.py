@@ -21,7 +21,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from app.api_client import ApiError, ResearchApi
+from app.api_client import ApiError, ResearchApi, visitor_ip
 from evals import compare, timing
 from evals.generate import RUNS_DIR, read_outputs
 from evals.judge import RESULTS_DIR
@@ -278,7 +278,9 @@ def answer_to_md(question, answer, sources):
 
 def _research(api: ResearchApi, question: str, strategy: str) -> dict:
     """Submit the question to the API and show its progress until the report is in."""
-    job = api.submit(question, strategy)
+    # The visitor's address, so the API's per-IP limit counts visitors, not this UI.
+    client_ip = visitor_ip(st.context.headers, st.context.ip_address)
+    job = api.submit(question, strategy, client_ip)
     with st.status("Queued...", expanded=True) as status:
         bar = None
         for event in api.events(job["id"]):
