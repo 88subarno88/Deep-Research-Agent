@@ -96,6 +96,19 @@ def _detail(response: httpx.Response) -> str:
     return f"{detail} (HTTP {response.status_code})"
 
 
+def _body(response: httpx.Response) -> dict:
+    """A successful response's JSON. Anything else answering at the API's
+    address (another server on the port, a proxy's error page) is an ApiError."""
+    try:
+        return response.json()
+    except ValueError:
+        kind = response.headers.get("content-type", "no content type")
+        raise ApiError(
+            f"{response.request.url} answered with {kind}, not the API's JSON: is another "
+            "server using that port? Set API_URL to where the API runs."
+        ) from None
+
+
 class ResearchApi:
     def __init__(self, base_url: str, *, transport: httpx.BaseTransport | None = None):
         # The read timeout outlasts the server's 15 s keep-alives on a quiet stream.
@@ -112,7 +125,7 @@ class ResearchApi:
             raise ApiError(f"can't reach the API at {self.client.base_url}: {exc}") from exc
         if response.status_code >= 400:
             raise ApiError(_detail(response))
-        return response.json()
+        return _body(response)
 
     def strategies(self) -> dict:
         return self._request("GET", "/strategies")
@@ -171,7 +184,7 @@ class AsyncResearchApi:
             raise ApiError(f"can't reach the API at {self.client.base_url}: {exc}") from exc
         if response.status_code >= 400:
             raise ApiError(_detail(response))
-        return response.json()
+        return _body(response)
 
     async def strategies(self) -> dict:
         return await self._request("GET", "/strategies")
