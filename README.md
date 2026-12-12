@@ -295,7 +295,9 @@ labelled by hand.
 Sentence κ is Cohen's κ on not a claim / supported / unsupported, over 472
 sentences. Correctness ρ is Spearman's ρ on the 1–5 ratings. Brackets are 95%
 bootstrap intervals over answers. Costs are API list prices (Opus, the
-reference: $11.99).
+reference: $11.99), counted before a fix in S17: they include a helper call
+that Claude Code makes over the same prompt, so they overstate the judges'
+own cost by up to about 2×. The ratios between judges hold roughly.
 
 - **Haiku stays the judge, and the benchmark wasn't re-judged.** Sonnet agrees
   with Opus a little more, mostly on correctness ratings, at 19 times the cost.

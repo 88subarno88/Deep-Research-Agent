@@ -116,7 +116,9 @@ chunks of frozen corpus v1, not this file's questions directly.
   chunk against its sub-question: 2 answers it or states a key fact, 1 on topic
   and partly useful, 0 not useful. Each sub-question's chunks were shown in one
   prompt, in an order shuffled by a fixed seed, so position says nothing about
-  the strategy. Grades: 51% 2, 32% 1, 17% 0. Cost: $0.69 at list price.
+  the strategy. Grades: 51% 2, 32% 1, 17% 0. Cost: $0.69 at list price, an
+  overcount by up to about 2× (see the note on Claude Code costs in the
+  README's judge section).
 - **Second-model check, not human review.** Claude Sonnet 5.5 graded a fixed
   random 20% (51 sub-questions, 748 chunks) independently. The two agree on
   80% of grades (Cohen's κ 0.67 on 0/1/2, 0.76 on "graded 2 or not"). Most
@@ -149,6 +151,6 @@ dependency passing's rewritten queries retrieved and the pool above lacked:
 (`python -m evals.dependency_eval label`). Same judge, same prompt and grades;
 each sub-question's new chunks were graded in their own call, without the
 chunks already labelled beside them, so a grade can't lean on its neighbours.
-Grades: 91 graded 2, 74 graded 1, 26 graded 0. Cost: $0.06 at list price. No
-second-model check was run on these. `evals.dependency_eval` reads them merged
-with the main labels; `evals.retrieval_eval` doesn't use them.
+Grades: 91 graded 2, 74 graded 1, 26 graded 0. Cost: $0.06 at list price, an
+overcount by up to about 2× like the one above. No second-model check was run
+on these. `evals.dependency_eval` reads them merged with the main labels; `evals.retrieval_eval` doesn't use them.
