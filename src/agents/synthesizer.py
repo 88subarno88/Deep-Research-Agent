@@ -18,11 +18,15 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from src.config import settings
 from src.memory.store import Retrieved
 from src.models.llm import LLMClient, estimate_tokens
 from src.observability import CostTracker, traced
+
+if TYPE_CHECKING:
+    from src.agents.verifier import Verification
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +50,8 @@ class Report:
     # The chunks the synthesizer saw, in prompt order. A chunk from sources[i]
     # is what marker [i+1] points at; the eval judges citations against these.
     context: list[Retrieved] = field(default_factory=list)
+    # Each sentence's check, when VERIFY_CLAIMS is on (src/agents/verifier.py).
+    verification: Verification | None = None
 
 
 def _unique_chunks(worker_results) -> list[Retrieved]:

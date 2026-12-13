@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from evals.claims import cited_numbers, split_sentences
+from src.claims import cited_numbers, map_sentences, split_sentences
 
 
 def test_plain_sentences_with_markers():
@@ -97,3 +97,34 @@ def test_splitting_is_deterministic():
 )
 def test_cited_numbers(text, expected):
     assert cited_numbers(text) == expected
+
+
+def test_map_sentences_rewrites_sentences_and_keeps_the_layout():
+    answer = (
+        "# Title\n\n"
+        "RRF fuses rankings [1]. It needs no scores.\n"
+        "  - **BM25** is sparse. [2] Dense is not.\n"
+        "---\n"
+        "Sources:\n"
+        "[1] https://a.example. Not a sentence to touch.\n"
+    )
+    seen: list[str] = []
+    out = map_sentences(answer, lambda s: seen.append(s) or s.upper())
+    assert seen == [
+        "RRF fuses rankings [1].",
+        "It needs no scores.",
+        "**BM25** is sparse. [2]",
+        "Dense is not.",
+    ]
+    assert out.split("\n") == [
+        "# Title",
+        "",
+        "RRF FUSES RANKINGS [1]. IT NEEDS NO SCORES.",
+        "  - **BM25** IS SPARSE. [2] DENSE IS NOT.",
+        "---",
+        "Sources:",
+        "[1] https://a.example. Not a sentence to touch.",
+        "",
+    ]
+    # Unchanged sentences give back the same sentences to the judge.
+    assert split_sentences(map_sentences(answer, lambda s: s)) == split_sentences(answer)

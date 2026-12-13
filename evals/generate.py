@@ -89,9 +89,13 @@ def git_state(root: Path = REPO_ROOT) -> dict:
     return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
 
 
+# Settings that change the agent, and how a run made with one on is marked.
+ARM_FLAGS = (("dependency_passing", "deps"), ("verify_claims", "verify"))
+
+
 def arm_name(strategy: str) -> str:
-    """The strategy, marked when a setting that changes the agent is on."""
-    return f"{strategy}+deps" if settings.dependency_passing else strategy
+    """The strategy, marked for each setting that changes the agent: hybrid+deps."""
+    return "".join([strategy, *(f"+{tag}" for name, tag in ARM_FLAGS if getattr(settings, name))])
 
 
 def redacted_settings() -> dict:
@@ -212,6 +216,7 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
         "answer": report.text,
         "sources": sources,
         "dropped_chunks": report.dropped_chunks,
+        "verification": report.verification.to_dict() if report.verification else None,
         "plan": [sq.model_dump() for sq in result.plan.subquestions],
         # Sub-questions whose worker raised: the answer was written without
         # them, which `error` doesn't show (S12: 12 of 34 lost to GPU OOM).
@@ -306,11 +311,10 @@ async def generate(
             raise ValueError(f"run {resume} used corpus {manifest['corpus'].get('version')}")
         if manifest.get("models") != models:
             raise ValueError(f"run {resume} used the models {manifest.get('models')}, not {models}")
-        was_on = bool(manifest["settings"].get("dependency_passing"))
-        if was_on != settings.dependency_passing:
-            raise ValueError(
-                f"run {resume} had DEPENDENCY_PASSING={was_on}; set it the same to resume"
-            )
+        for name, _ in ARM_FLAGS:
+            was_on = bool(manifest["settings"].get(name))
+            if was_on != getattr(settings, name):
+                raise ValueError(f"run {resume} had {name.upper()}={was_on}; set it the same")
         if manifest["dataset"].get("type") != question_type:
             raise ValueError(f"run {resume} used --type {manifest['dataset'].get('type')}")
     else:

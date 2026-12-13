@@ -246,6 +246,14 @@ async def test_a_dependency_passing_run_is_its_own_arm(tmp_path, dataset, monkey
         await _generate(tmp_path, dataset, resume=run_dir.name)
 
 
+def test_runs_with_verification_are_their_own_arm(monkeypatch):
+    monkeypatch.setattr(settings, "dependency_passing", True)
+    monkeypatch.setattr(settings, "verify_claims", True)
+    assert gen.arm_name("hybrid") == "hybrid+deps+verify"
+    monkeypatch.setattr(settings, "dependency_passing", False)
+    assert gen.arm_name("rerank") == "rerank+verify"
+
+
 async def test_type_picks_questions_of_one_type(tmp_path):
     path = tmp_path / "typed.jsonl"
     rows = [

@@ -11,7 +11,7 @@ no extra judge calls.
   invalid_marker_rate  share of the answer's markers that point at no source:
                        [0], or a number above the source count.
 
-Markers are read from the answer's sentences (evals/claims.py), so the
+Markers are read from the answer's sentences (src/claims.py), so the
 trailing "[1] https://..." source list doesn't count as citing everything.
 """
 
@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from evals.claims import cited_numbers, split_sentences
+from src.claims import cited_numbers, split_sentences
 
 
 def domain(url: str) -> str:
