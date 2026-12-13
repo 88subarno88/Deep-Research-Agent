@@ -395,6 +395,17 @@ def chart_svg(arms: list[Arm], *, title: str, subtitle: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def chart_subtitle(arms: list[Arm]) -> str:
+    """How many runs back the points, which can differ between writers."""
+    low, high = min(a.runs for a in arms), max(a.runs for a in arms)
+    runs = f"{low}" if low == high else f"{low}–{high}"
+    plural = "s" if high > 1 else ""
+    return (
+        f"{arms[0].result.questions} questions × {runs} run{plural} per writer, "
+        "frozen corpus, hybrid retrieval"
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("results", nargs="*", type=Path)
@@ -415,14 +426,8 @@ def main(argv: list[str] | None = None) -> None:
     print("Pareto front (cheapest first): " + ", ".join(a.writer for a in pareto(arms)))
     if args.chart:
         args.chart.parent.mkdir(parents=True, exist_ok=True)
-        n = arms[0].result.questions
         args.chart.write_text(
-            chart_svg(
-                arms,
-                title="Who should write the answer?",
-                subtitle=f"{n} questions × {arms[0].runs} runs per writer, frozen corpus, "
-                "hybrid retrieval",
-            )
+            chart_svg(arms, title="Who should write the answer?", subtitle=chart_subtitle(arms))
         )
         print(f"wrote {args.chart}")
 

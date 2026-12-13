@@ -138,6 +138,11 @@ def test_old_runs_name_their_writer_by_provider_and_agent_model():
     assert routing.writer_of(old) == "ollama/qwen2.5:7b"
 
 
+def test_the_subtitle_gives_the_range_of_runs(paths):
+    assert "× 1–2 runs per writer" in routing.chart_subtitle(routing.load_arms(paths))
+    assert "× 1 run per writer" in routing.chart_subtitle(routing.load_arms(paths[:1]))
+
+
 def test_the_chart_is_valid_svg_naming_every_writer(paths):
     arms = routing.load_arms(paths)
     svg = routing.chart_svg(arms, title="T", subtitle="S")
