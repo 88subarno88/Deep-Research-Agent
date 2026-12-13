@@ -43,6 +43,11 @@ labels yet.
   The 7B writer, not retrieval, is the bottleneck. Hybrid search, the previous
   version of this README's headline win, doesn't beat plain vector search on
   either.
+- **A better writer is what moves correctness.** With retrieval held fixed,
+  Claude Haiku as the writer raises correctness from 0.68 (the local 7B) to
+  **0.85** (+0.16, 95% CI [+0.12, +0.21]) for **$0.0025 an answer**. Sonnet
+  scores the same at 14 times the cost, only more faithfully
+  ([details](#who-should-write-the-answer)).
 - **Reranking may buy citation recall.** `rerank` cites a required source about
   twice as often as `hybrid` (0.14 against 0.07, difference CI [−0.00, +0.15],
   not significant after correction). In the benchmark it added 23 s per answer
@@ -277,6 +282,56 @@ as the frozen comparison, and is no more conclusive.
 `python -m evals.dependency_eval report` recomputes the retrieval and placebo
 tables from the saved runs and labels; the judged results are in
 [evals/results/dependency_passing/](evals/results/dependency_passing/).
+
+### Who should write the answer
+
+The benchmark says the 7B writer is the bottleneck, so the next question is
+what a better writer buys and what it costs. On the frozen corpus the saved
+plans fix the sub-questions and the corpus fixes what retrieval returns, so
+`SYNTH_MODEL` is the only thing that changes: every writer gets the same
+passages for every question. `hybrid`, all 78 questions, judged by Claude Haiku.
+
+![Correctness against writer cost per answer: qwen2.5:7b at $0 (0.68), Claude Haiku at $0.0025 (0.85) and Claude Sonnet at $0.035 (0.86) form the best-value front; qwen2.5:3b at $0 (0.57) is dominated](docs/img/cost_vs_quality.svg)
+
+| Writer | Runs | Correctness | Faithfulness | Cost per answer | Median latency |
+|---|---|---|---|---|---|
+| `qwen2.5:3b` (local) | 2 | 0.57 [0.52, 0.62] | 0.25 [0.20, 0.30] | $0 | 24 s |
+| `qwen2.5:7b` (local) | 2 | 0.68 [0.63, 0.74] | 0.74 [0.70, 0.79] | $0 | 51 s |
+| Claude Haiku 5.5 | 1 | 0.85 [0.80, 0.89] | 0.85 [0.83, 0.88] | $0.0025 | 13 s |
+| Claude Sonnet 5.5 | 1 | 0.86 [0.81, 0.90] | 0.95 [0.92, 0.96] | $0.035 | 11 s |
+
+| Paired difference | Correctness [95% CI] | Faithfulness [95% CI] |
+|---|---|---|
+| Haiku − `qwen2.5:7b` | +0.16 [+0.12, +0.21] | +0.11 [+0.06, +0.16] |
+| Sonnet − Haiku | +0.01 [−0.02, +0.04], p = 0.61 | +0.09 [+0.06, +0.12] |
+| `qwen2.5:3b` − `qwen2.5:7b` | −0.11 [−0.17, −0.06] | −0.49 [−0.56, −0.41] |
+
+Every difference except Sonnet − Haiku on correctness is significant
+(p ≤ 0.006 after Holm).
+
+- **Claude Haiku is the best-value writer.** It adds 0.16 correctness over the
+  local 7B for $0.0025 an answer ($0.20 for all 78), and its answers come back
+  four times faster than the laptop GPU's.
+- **Sonnet doesn't answer more correctly than Haiku, at 14 times the cost; it
+  is more faithful.** Correctness is within 0.04 either way, but 96% of
+  Sonnet's claims cite a source against 87% of Haiku's, and it leaves 63
+  claims unsupported against Haiku's 253. Pay for Sonnet when every claim must
+  be backed by a citation, not for better answers.
+- **The 3B writer is not a cheaper 7B.** Both are free; the 3B is faster but
+  makes nearly three times as many claims per answer, cites a source for 58%
+  of them, and is wrong about the source for many it does cite (1,012 cited
+  claims the passages don't support, against 56 for the 7B).
+
+**What to keep in mind.** Haiku judges and is one of the writers; if it
+favours its own answers, Haiku's scores are inflated, and the case for Haiku
+over Sonnet is the claim that would weaken. The Claude writers have one run
+each (the weekly Claude limit cut the second); the intervals resample
+questions, not runs. Cost is the writer's alone, at API list price; planning
+stays on the local model and judging isn't counted. Token counts come from
+different tokenizers, so they aren't compared here.
+
+`python -m evals.routing` recomputes the tables and `--chart` the figure; the
+judged results are in [evals/results/routing/](evals/results/routing/).
 
 ### How far to trust the judge
 
@@ -610,8 +665,10 @@ deep-research-agent/
 │   ├── retrieval_eval.py      # retrieval alone: pooled rankings, labels, recall@5 / nDCG@5
 │   ├── dependency_eval.py     # dependency passing: retrieval gain and the placebo split
 │   ├── api_latency.py         # latency and time to first event through the API
+│   ├── routing.py             # writer models compared: paired tests, Pareto front, cost chart
 │   ├── runs/                  # raw run outputs (gitignored)
-│   └── results/               # judged results of benchmark v1; legacy/ holds the old ones
+│   └── results/               # judged results of benchmark v1; routing/, dependency_passing/;
+│                              # legacy/ holds the old ones
 │
 ├── corpus/                    # frozen corpus manifests + saved plans (dumps on request)
 │
@@ -930,7 +987,10 @@ The agent runs entirely on a local model, so it costs nothing in API fees. The
 price is time. In the benchmark (frozen corpus, cross-encoder on the CPU)
 answers took about 13 s closed book, 49 s with retrieval and 71 s with
 reranking. The judge, Claude Haiku, runs through a Claude Code subscription;
-judging all 936 answers took about 5 hours.
+judging all 936 answers took about 5 hours. Spending is optional: with Claude
+Haiku writing the report (`SYNTH_MODEL=claude-code/claude-haiku-5-5`), answers
+are more correct and arrive faster for $0.0025 each
+([who should write the answer](#who-should-write-the-answer)).
 
 Each question is traced stage by stage with OpenTelemetry spans
 (`python -m evals.timing`). The traces showed where live answers spent their
