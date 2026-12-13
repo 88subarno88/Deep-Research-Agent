@@ -298,6 +298,26 @@ async def test_citation_precision_reuses_the_faithfulness_verdicts():
     assert metrics["invalid_marker_rate"] == 0.0
 
 
+@pytest.mark.parametrize(
+    ("cost", "tokens", "cost_usd"),
+    [
+        ({"total_tokens": 5200, "cost_usd": 0.0031, "unpriced_calls": 0}, 5200, 0.0031),
+        ({"total_tokens": 5200, "cost_usd": 0.0, "unpriced_calls": 1}, 5200, None),
+        ({}, None, None),
+    ],
+)
+async def test_the_agents_tokens_and_cost_are_copied_unless_a_call_was_unpriced(
+    cost, tokens, cost_usd
+):
+    row = output("q1", "No claims here.", cost=cost)
+    judge = _judge(
+        by_kind(rating={"rating": 3, "reason": "ok"}, claim=verdicts(No={"claim": False}))
+    )
+    metrics = (await judge_module.judge_question(judge, row))["metrics"]
+    assert metrics["tokens"] == tokens
+    assert metrics["cost_usd"] == cost_usd
+
+
 # ---- running many judgments ----
 
 

@@ -367,6 +367,35 @@ async def test_claude_code_call_is_isolated_and_priced(claude_cli, monkeypatch):
     assert cost.cost_usd == pytest.approx((1800 * 0.10 + 30 * 0.50) / 1e6)
 
 
+async def test_claude_codes_helper_calls_are_not_counted(claude_cli):
+    # What `claude -p` reported for one synthesis call: Sonnet's answer, plus a
+    # Haiku call over the same prompt that Claude Code makes on its own.
+    claude_cli.reply = _cli_result(
+        "A report.",
+        usage={
+            "input_tokens": 2,
+            "cache_read_input_tokens": 12834,
+            "cache_creation_input_tokens": 341,
+            "output_tokens": 1714,
+        },
+        modelUsage={
+            "claude-haiku-5-5": {"inputTokens": 13479, "outputTokens": 26},
+            "claude-sonnet-5-5": {
+                "inputTokens": 2,
+                "cacheReadInputTokens": 12834,
+                "cacheCreationInputTokens": 341,
+                "outputTokens": 1714,
+                "canonicalModel": "claude-sonnet-5-5",
+            },
+        },
+    )
+    cost = CostTracker(max_tokens=None)
+    resp = await LLMClient(provider="claude-code", model="claude-sonnet-5-5").generate("x")
+    cost.record_llm(resp)
+    assert (cost.input_tokens, cost.output_tokens) == (13177, 1714)
+    assert cost.cost_usd == pytest.approx((13177 * 2.00 + 1714 * 10.00) / 1e6)
+
+
 async def test_a_failed_claude_code_call_raises(claude_cli):
     claude_cli.reply = _cli_result(
         "Rate limited", is_error=True, subtype="error", api_error_status=429

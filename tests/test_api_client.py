@@ -65,6 +65,12 @@ def test_an_unreachable_api_is_an_api_error():
         api_with(down).strategies()
 
 
+def test_another_server_on_the_port_is_an_api_error():
+    page = httpx.Response(200, html="<html>Welcome to nginx</html>")
+    with pytest.raises(ApiError, match=r"text/html.*not the API's JSON.*API_URL"):
+        api_with(lambda request: page).strategies()
+
+
 class Dropping(httpx.SyncByteStream):
     """Sends some bytes, then the connection drops."""
 

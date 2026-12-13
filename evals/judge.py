@@ -286,8 +286,14 @@ async def judge_question(judge: Judge, row: dict) -> dict:
     result = {"id": row["id"], "question": row["question"], "error": row.get("error")}
     if row.get("error"):
         return result | {"metrics": {}}
-    # Latency is copied from the run so the comparison table can show it.
-    metrics: dict = {"latency_sec": row.get("latency_sec")}
+    # Latency and the agent's cost are copied from the run, so comparisons can
+    # show them beside quality. Cost is None when a call had no known price.
+    cost = row.get("cost") or {}
+    metrics: dict = {
+        "latency_sec": row.get("latency_sec"),
+        "tokens": cost.get("total_tokens"),
+        "cost_usd": None if cost.get("unpriced_calls") else cost.get("cost_usd"),
+    }
     for metric in METRICS:
         metrics |= await metric(judge, row)
     metrics |= citations(row, metrics.get("sentences") or [])
