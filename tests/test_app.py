@@ -117,6 +117,29 @@ def test_a_question_goes_through_the_api_with_live_progress():
     assert {m.label: m.value for m in app.metric}["Time"] == "30 s"
 
 
+def test_the_claim_check_is_shown_on_the_report(monkeypatch):
+    answer = "RRF sums reciprocal ranks [1]. It was invented on the moon."
+    verification = {
+        "counts": {"verified": 1, "cited": 0, "unverified": 1},
+        "sentences": [
+            {"sentence": "RRF sums reciprocal ranks [1].", "status": "verified"},
+            {"sentence": "It was invented on the moon.", "status": "unverified"},
+        ],
+    }
+    monkeypatch.setitem(
+        DONE, "result", DONE["result"] | {"answer": answer, "verification": verification}
+    )
+    app = AppTest.from_file(str(APP), default_timeout=30).run()
+    app.button[0].click().run()
+
+    assert not app.exception
+    texts = [m.value for m in app.markdown]
+    assert (
+        "RRF sums reciprocal ranks [1]. It was invented on the moon. :orange-badge[not confirmed]"
+    ) in texts
+    assert any("1 not confirmed by any passage" in c.value for c in app.caption)
+
+
 def test_an_unreachable_api_is_explained(api):
     def down(request):
         raise httpx.ConnectError("connection refused")

@@ -293,6 +293,7 @@ async def test_real_run_results_and_events_serialise(fake_store, fake_embedder, 
 
     payload = json.loads(json.dumps(result_payload(result)))
     assert payload["answer"] == "Report [1]." and len(payload["workers"]) == 2
+    assert payload["verification"] is None  # VERIFY_CLAIMS is off
     assert payload["plan"][1]["depends_on"] == ["q1"]
     assert "Context for" not in json.dumps(payload)  # no passage text
     for event in events:

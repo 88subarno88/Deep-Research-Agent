@@ -38,6 +38,10 @@ def result_payload(result: RunResult) -> dict:
     return {
         "answer": result.report.text,
         "sources": result.report.sources,
+        # Each sentence's check (VERIFY_CLAIMS), or None when it's off.
+        "verification": (
+            result.report.verification.to_dict() if result.report.verification else None
+        ),
         "strategy": result.strategy,
         "plan": [
             {"id": sq.id, "question": sq.question, "depends_on": list(sq.depends_on)}

@@ -25,6 +25,7 @@ from app.api_client import ApiError, ResearchApi, visitor_ip
 from evals import compare, timing
 from evals.generate import RUNS_DIR, read_outputs
 from evals.judge import RESULTS_DIR
+from src.claims import map_sentences
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.observability import STAGES
@@ -264,6 +265,26 @@ def benchmark_pdf(rows, notes):
     return buf.read()
 
 
+# How a checked sentence is flagged in the report; a confirmed one isn't.
+CHECK_BADGES = {
+    "cited": ":blue-badge[citation added]",
+    "unverified": ":orange-badge[not confirmed]",
+}
+
+
+def mark_checks(answer, verification):
+    """The answer with a badge after each sentence the claim check flagged."""
+    if not verification:
+        return answer
+    status = {s["sentence"]: s["status"] for s in verification["sentences"]}
+
+    def mark(sentence):
+        badge = CHECK_BADGES.get(status.get(sentence))
+        return f"{sentence} {badge}" if badge else sentence
+
+    return map_sentences(answer, mark)
+
+
 def answer_to_md(question, answer, sources):
     out = ["# Research Report\n", f"**Question:** {question}\n", answer, ""]
     if sources:
@@ -315,6 +336,7 @@ def _research(api: ResearchApi, question: str, strategy: str) -> dict:
     return {
         "answer": result["answer"],
         "sources": result["sources"],
+        "verification": result.get("verification"),
         "cost": result["cost"].get("cost_usd", 0.0),
         "tokens": result["cost"].get("total_tokens", 0),
         "n_workers": len(result["workers"]),
@@ -390,7 +412,14 @@ with tab_run:
     if "last" in st.session_state:
         last = st.session_state["last"]
         st.subheader("Report")
-        st.markdown(last["answer"])
+        if verification := last.get("verification"):
+            c = verification["counts"]
+            st.caption(
+                f"Claim check: {c['verified']} sentences confirmed by the passages they cite, "
+                f"{c['cited']} given a citation that confirms them, "
+                f"{c['unverified']} not confirmed by any passage (kept, and marked)."
+            )
+        st.markdown(mark_checks(last["answer"], last.get("verification")))
         if last["sources"]:
             st.subheader("Sources")
             for i, url in enumerate(last["sources"], 1):
