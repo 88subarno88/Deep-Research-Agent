@@ -48,6 +48,12 @@ labels yet.
   **0.85** (+0.16, 95% CI [+0.12, +0.21]) for **$0.0025 an answer**. Sonnet
   scores the same at 14 times the cost, only more faithfully
   ([details](#who-should-write-the-answer)).
+- **Checking each claim after writing makes the free writer as faithful as
+  Claude Haiku.** An NLI model checks every sentence of the report against the
+  passages and adds the citation a sentence was missing. The local 7B's
+  faithfulness rises from 0.74 to **0.87** (+0.13, 95% CI [+0.11, +0.16]) for
+  about a second per answer, with correctness unchanged
+  ([details](#checking-each-claim-after-writing)).
 - **Reranking may buy citation recall.** `rerank` cites a required source about
   twice as often as `hybrid` (0.14 against 0.07, difference CI [−0.00, +0.15],
   not significant after correction). In the benchmark it added 23 s per answer
@@ -333,6 +339,67 @@ different tokenizers, so they aren't compared here.
 `python -m evals.routing` recomputes the tables and `--chart` the figure; the
 judged results are in [evals/results/routing/](evals/results/routing/).
 
+### Checking each claim after writing
+
+The writer sometimes leaves a claim uncited, or cites a passage that doesn't
+say it. With `VERIFY_CLAIMS=true`, a verifier
+([src/agents/verifier.py](src/agents/verifier.py)) reads the finished report
+sentence by sentence before it is returned. An NLI cross-encoder
+(`nli-deberta-v3-base`, on the GPU beside the LLM) scores each sentence against
+windows of three passage sentences:
+
+- **confirmed**: a passage it cites entails it. It stays as written.
+- **citation added**: none of its own sources entail it, but another passage
+  the writer saw does. That source's marker is added.
+- **not confirmed**: no passage entails it. It stays, and the UI marks it.
+
+It never deletes. Checked against the Haiku judge on 1,200 cited claims, the
+NLI model's "entailed" is right about 97% of the time, but it confirms only
+about half of the claims the judge accepts (it misses paraphrases and facts
+joined from two passages). Deleting what it can't confirm would delete good
+content. Adding a citation it can confirm is safe.
+
+Every answer in the writer comparison keeps the passages it was written from,
+so the verifier was replayed offline on those same answers
+([evals/verify_replay.py](evals/verify_replay.py)). With and without
+verification, the answers differ only in their citation markers, so each
+question pairs with itself. Judged by Claude Haiku, as above:
+
+| Writer | Faithfulness without → with | Δ [95% CI] | Answers with an unsupported claim | Citation precision | Correctness |
+|---|---|---|---|---|---|
+| `qwen2.5:7b` | 0.74 → **0.87** | +0.13 [+0.11, +0.16] | 74% → 50% | 0.84 → 0.85 | 0.68 → 0.69 |
+| `qwen2.5:3b` | 0.25 → **0.67** | +0.42 [+0.36, +0.49] | 96% → 85% | 0.57 → 0.72 | 0.57 → 0.55 |
+
+Two runs per writer, pooled per question. The faithfulness, unsupported-claim
+and 3B citation-precision changes are significant (p ≤ 0.008 after Holm).
+
+- **The free local writer, verified, is as faithful as Claude Haiku.** The
+  7B's faithfulness reaches 0.87, against 0.85 for Haiku's unverified answers.
+  Its added citations are as precise as its own (0.85), and correctness
+  doesn't move. The gap to Haiku is now correctness alone.
+- **The 3B is the writer that needs it most.** It cites a source for only 58%
+  of its claims. The verifier adds a citation to 55% of its sentences, and
+  faithfulness rises from 0.25 to 0.67.
+- **It costs about a second.** Per answer, the median is 1.0 s for the 7B and
+  2.0 s for the 3B (p95 2.0 s and 8.0 s), on the GPU next to the LLM. Each
+  sentence is scored against the 32 windows that share the most words with
+  it. Scoring every window kept 7% more of the added citations but took about
+  16 s an answer.
+- **The 3B's correctness fell by 0.02** [−0.04, −0.00], p = 0.03. The verifier
+  changes only markers. Re-judging the same content moves about one answer
+  in four by a rating point in either direction; for the 3B more moved down
+  than up (25 against 11). The judge may be marking down answers crowded with
+  brackets, or it may be noise. Either way it is small next to +0.42.
+
+"Not confirmed" means the NLI model couldn't confirm the sentence, not that
+it is wrong. It flags 43% of Haiku's sentences and 44% of Sonnet's, whose
+answers the judge scores 0.85 and 0.95 faithful. The flag tells a reader
+where to check, not what to ignore.
+
+The verifier is off by default; turn it on with `VERIFY_CLAIMS=true`.
+`python -m evals.verify_eval` recomputes the tables; the judged replays are in
+[evals/results/verify/](evals/results/verify/).
+
 ### How far to trust the judge
 
 Fifty of the benchmark's answers (one per question, every strategy and
@@ -611,6 +678,7 @@ deep-research-agent/
 │   ├── config.py              # all settings in one place (models, keys, knobs)
 │   ├── orchestrator.py        # the "brain": plan → run workers → synthesize
 │   ├── observability.py       # cost tracking, per-stage spans, per-query budget
+│   ├── claims.py              # answer -> sentences, citation markers (code, not LLM)
 │   │
 │   ├── api/                   # the research API (make api; ADR 0005)
 │   │   ├── app.py             # FastAPI: POST /research, GET /research/{id}, SSE /stream, /memory/search
@@ -632,6 +700,7 @@ deep-research-agent/
 │   │   ├── planner.py         # question → sub-questions + dependency graph
 │   │   ├── worker.py          # one sub-question → researched context
 │   │   ├── synthesizer.py     # all context → one cited report
+│   │   ├── verifier.py        # each sentence checked by NLI; missing citations added (VERIFY_CLAIMS)
 │   │   └── prompts/           # the system prompts, as plain .txt files
 │   │       ├── planner.txt
 │   │       ├── worker_grader.txt
@@ -654,7 +723,6 @@ deep-research-agent/
 │   ├── dataset.jsonl          # 78 labelled questions, 4 types (DATASHEET.md)
 │   ├── generate.py            # stage 1: run the agent, save outputs + manifest
 │   ├── judge.py               # stage 2: score a saved run with a judge model
-│   ├── claims.py              # answer -> sentences, citation markers (code, not LLM)
 │   ├── citations.py           # citation recall / precision / invalid markers
 │   ├── compare.py             # stage 3: bootstrap CIs, paired tests, README table
 │   ├── run_eval.py            # generate + judge in one command
@@ -666,8 +734,10 @@ deep-research-agent/
 │   ├── dependency_eval.py     # dependency passing: retrieval gain and the placebo split
 │   ├── api_latency.py         # latency and time to first event through the API
 │   ├── routing.py             # writer models compared: paired tests, Pareto front, cost chart
+│   ├── verify_replay.py       # the claim verifier run on a saved run's answers, offline
+│   ├── verify_eval.py         # each run against its replay: what verification changes
 │   ├── runs/                  # raw run outputs (gitignored)
-│   └── results/               # judged results of benchmark v1; routing/, dependency_passing/;
+│   └── results/               # judged results of benchmark v1; routing/, verify/, dependency_passing/;
 │                              # legacy/ holds the old ones
 │
 ├── corpus/                    # frozen corpus manifests + saved plans (dumps on request)
@@ -683,6 +753,7 @@ deep-research-agent/
 │   ├── test_worker_store.py   # whole pages stored, duplicates skipped
 │   ├── test_retrieval.py      # Reciprocal Rank Fusion, hybrid strategy
 │   ├── test_claims.py         # sentence splitting, citation markers
+│   ├── test_verifier.py       # what the verifier confirms, adds and leaves; GPU memory fallbacks
 │   ├── test_judge.py          # judge metrics with a scripted judge
 │   ├── test_compare.py        # bootstrap, Wilcoxon, Holm on known data
 │   ├── test_corpus.py         # corpus build, manifest checks, frozen runs
