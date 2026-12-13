@@ -166,14 +166,28 @@ class TightModel:
 
 def nli_with(model) -> CrossEncoderNli:
     nli = object.__new__(CrossEncoderNli)  # no model download in a test
-    nli.device, nli.model, nli.index = "cpu", model, 1
+    nli.device, nli.model, nli.index, nli.batch = "cpu", model, 1, NLI_BATCH
     return nli
 
 
-def test_out_of_memory_retries_one_pair_at_a_time():
+def test_out_of_memory_halves_the_batch_until_it_fits_and_keeps_it():
     model = TightModel()
-    assert nli_with(model).entailment([("p", "h"), ("p2", "h2")]) == [0.8, 0.8]
-    assert model.batches == [NLI_BATCH, 1]
+    nli = nli_with(model)
+    assert nli.entailment([("p", "h"), ("p2", "h2")]) == [0.8, 0.8]
+    assert model.batches == [NLI_BATCH, 8, 4, 2, 1]
+    nli.entailment([("p", "h")])
+    assert model.batches[-1] == 1  # the next call starts where it fits
+
+
+def test_out_of_memory_at_one_pair_is_raised():
+    class Full:
+        def predict(self, *a, **k):
+            raise RuntimeError("CUDA out of memory")
+
+    nli = nli_with(Full())
+    nli.batch = 1
+    with pytest.raises(RuntimeError):
+        nli.entailment([("p", "h")])
 
 
 def test_other_errors_are_not_retried():
@@ -183,3 +197,13 @@ def test_other_errors_are_not_retried():
 
     with pytest.raises(ValueError):
         nli_with(Broken()).entailment([("p", "h")])
+
+
+def test_only_the_windows_sharing_the_most_words_are_scored(monkeypatch):
+    monkeypatch.setattr(settings, "verify_window", 1)
+    monkeypatch.setattr(settings, "verify_candidates", 1)
+    nli = KeywordNli()
+    text, v = check(report("The constant k is sixty here."), nli)
+    assert text == "The constant k is sixty here [1]."
+    (pairs,) = [p for p in nli.calls if p]  # the claim cites nothing: one search
+    assert pairs == [("The constant k is sixty here.", "The constant k is sixty here.")]

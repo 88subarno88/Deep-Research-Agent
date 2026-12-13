@@ -123,6 +123,12 @@ class Settings(BaseSettings):
     # accepts (sampled from the four S17 writers), whole chunks confirmed 21%,
     # windows of up to 3 sentences 55%.
     verify_window: int = 3
+    # Per sentence and pass, only the windows sharing the most words with it
+    # go to the NLI model (0: every window). On 24 S17 answers, checking every
+    # window took 181k pairs (~16 s an answer); the top 32 took 20k and kept 93%
+    # of the citations it added. Ranking windows with the embedder, or weighting
+    # rare words (IDF), kept fewer.
+    verify_candidates: int = 32
     # In live use, how long a worker waits for Wikipedia or arXiv before going
     # on without it. A busy arXiv (429s, retried after 10 and 30 s, and 20 s
     # read timeouts) once held searches for up to 3.5 min. Corpus builds wait

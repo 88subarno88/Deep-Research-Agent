@@ -10,7 +10,10 @@ src/claims.py):
   unverified  no passage entails it. It stays, marked.
 
 A passage is scored as windows of up to VERIFY_WINDOW consecutive sentences,
-and the best window counts. Nothing is deleted: measured on the S17 runs, the
+and the best window counts. Per sentence, only the VERIFY_CANDIDATES windows
+sharing the most words with it are scored: every window is ~16 s an answer.
+
+Nothing is deleted: measured on the S17 runs, the
 NLI model's "entailed" agrees with the Haiku judge's "supported" 99% of the
 time, but it also fails to confirm about half the claims the judge accepts
 (paraphrases, facts joined from two passages). Deleting what it can't confirm
@@ -37,10 +40,10 @@ from src.observability import traced
 
 log = logging.getLogger(__name__)
 
-# The NLI model shares the GPU with Ollama's 7B (src/models/gpu.py). At 16
-# pairs a pass, its attention ran out of memory next to the 7B and the
-# embedder and reranker (S18 smoke run); 4 pairs leave room and cost little.
-NLI_BATCH = 4
+# The NLI model shares the GPU with Ollama's 7B (src/models/gpu.py). Passes
+# start at 16 pairs (~460 pairs/s) and halve on out-of-memory, down to one:
+# next to the 7B, the embedder and reranker, 16 can run out (S18 smoke run).
+NLI_BATCH = 16
 # A window of 3 sentences and a claim is under ~200 tokens; a longer one is
 # cut, not allowed to grow the pass.
 NLI_MAX_TOKENS = 256
@@ -75,21 +78,25 @@ class CrossEncoderNli:
         )
         labels = {v.lower(): int(k) for k, v in self.model.model.config.id2label.items()}
         self.index = labels["entailment"]
+        self.batch = NLI_BATCH
 
     def entailment(self, pairs: list[tuple[str, str]]) -> list[float]:
         if not pairs:
             return []
-        try:
-            probs = self._predict(pairs, NLI_BATCH)
-        except Exception as e:  # torch.OutOfMemoryError, without importing torch here
-            if "out of memory" not in str(e).lower():
-                raise
-            # Something else on the GPU grew (Ollama reloaded, a second
-            # process): free what's cached and go one pair at a time.
-            import torch
+        while True:
+            try:
+                probs = self._predict(pairs, self.batch)
+                break
+            except Exception as e:  # torch.OutOfMemoryError, without importing torch here
+                if "out of memory" not in str(e).lower() or self.batch == 1:
+                    raise
+                # Something else on the GPU grew (Ollama reloaded, a second
+                # process): free what's cached and try half as many at once.
+                import torch
 
-            torch.cuda.empty_cache()
-            probs = self._predict(pairs, 1)
+                torch.cuda.empty_cache()
+                self.batch //= 2
+                log.warning("NLI ran out of GPU memory; %d pairs a pass from now on", self.batch)
         return [float(p[self.index]) for p in probs]
 
     def _predict(self, pairs: list[tuple[str, str]], batch_size: int):
@@ -149,6 +156,18 @@ def windows(text: str, size: int) -> list[str]:
     ] or [text.strip()]
 
 
+_WORD = re.compile(r"[a-z0-9]+")
+_STOP = frozenset(
+    "the and for are was were with that this from into its has have had not but "
+    "can may also more than such they their them which when what how who all any "
+    "one two use used uses using each other these those then there here been being".split()
+)
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if len(w) > 2 and w not in _STOP}
+
+
 def add_citation(sentence: str, n: int) -> str:
     """The sentence with source n cited before its closing punctuation: in
     the marker that ends it, if one does ("[1, 10]" becomes "[1, 2, 10]")."""
@@ -184,13 +203,22 @@ def check(report: Report, nli: Nli) -> tuple[str, Verification]:
     map_sentences(report.text, lambda s: sentences.append(s) or s)
     claims = [k for k, s in enumerate(sentences) if len(plain(s).split()) >= _MIN_WORDS]
 
+    words = {n: [_content_words(w) for w in ws] for n, ws in by_source.items()}
+    limit = settings.verify_candidates
+
     def score(targets: list[int], sources_of) -> list[tuple[float, int]]:
         pairs, owners = [], []
         for slot, k in enumerate(targets):
-            for n in sources_of(k):
-                for w in by_source.get(n, []):
-                    pairs.append((w, plain(sentences[k])))
-                    owners.append((slot, n))
+            claim = plain(sentences[k])
+            candidates = [(n, i) for n in sources_of(k) for i in range(len(by_source.get(n, [])))]
+            if limit and len(candidates) > limit:
+                mine = _content_words(claim)
+                weights = [len(mine & words[n][i]) for n, i in candidates]
+                ranked = sorted(range(len(candidates)), key=weights.__getitem__, reverse=True)
+                candidates = [candidates[j] for j in ranked[:limit]]
+            for n, i in candidates:
+                pairs.append((by_source[n][i], claim))
+                owners.append((slot, n))
         return _best(nli.entailment(pairs), owners, len(targets))
 
     threshold = settings.verify_threshold
