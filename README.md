@@ -809,6 +809,7 @@ the same chunks.
 ```
 deep-research-agent/
 ├── README.md                  # this file
+├── CHANGELOG.md               # what each version added, changed and fixed
 ├── pyproject.toml             # dependencies, ruff and pytest config
 ├── uv.lock                    # exact pinned versions (uv sync)
 ├── requirements.txt           # the same pins exported for pip
@@ -909,7 +910,7 @@ deep-research-agent/
 │   ├── test_corpus.py         # corpus build, manifest checks, frozen runs
 │   └── integration/           # migrations, store, frozen mode, dump/restore on pgvector
 │
-├── docs/adr/                  # architecture decision records
+├── docs/adr/                  # architecture decision records (index: docs/adr/README.md)
 ├── docs/report.md             # technical report: the story behind the results
 ├── docs/deploy.md             # running it yourself: compose, a server, public-demo limits
 ├── docs/record_demo.py        # records docs/demo.gif from a real run in the UI
@@ -1127,4 +1128,5 @@ pgvector database. They create and drop their own throwaway databases, so your
 data is never touched. CI runs both on every push and pull request.
 
 The schema changes only through numbered migrations in `src/memory/migrations/`,
-applied automatically at startup. Design decisions are recorded in `docs/adr/`.
+applied automatically at startup. Design decisions are recorded in
+[docs/adr/](docs/adr/README.md); [CHANGELOG.md](CHANGELOG.md) lists each version.
