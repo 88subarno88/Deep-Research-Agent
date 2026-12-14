@@ -98,6 +98,13 @@ class Settings(BaseSettings):
     # graded "answers it" from the rest (Youden's J), so it stays. The
     # separation is weak (AUC 0.64).
     memory_hit_threshold: float = 0.78
+    # Memory answers a sub-question only from pages fetched within this many
+    # days, before the current question started, and only if the grader
+    # finds them sufficient. In 11 live runs, 133 of 212 dependent
+    # sub-questions skipped the web, against 5 of 157 independent ones, which
+    # run first, before their question has stored anything; and old pages
+    # could answer a "latest ..." question.
+    memory_max_age_days: float = 7.0
 
     max_subquestions: int = 6
     max_corrective_retries: int = 1

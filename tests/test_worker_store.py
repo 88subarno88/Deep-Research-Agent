@@ -12,6 +12,7 @@ from src.agents import worker as worker_module
 from src.agents.worker import Worker
 from src.config import settings
 from src.memory.retrieval import Retriever
+from src.memory.store import Retrieved
 from src.observability import CostTracker
 from src.tools.scrape import ScrapedPage
 from src.tools.search import SearchResult
@@ -115,6 +116,9 @@ async def test_an_unchanged_page_counts_as_freshly_fetched(worker, fake_store):
     assert fake_store.sources["https://a.example"]["fetched_at"] > long_ago
 
 
+WEB_TOOLS = ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many")
+
+
 class FakeTools:
     """Stands in for the search and scrape functions the worker imports.
 
@@ -151,7 +155,7 @@ class FakeTools:
 
 
 def _install(monkeypatch, fake: FakeTools) -> FakeTools:
-    for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many"):
+    for name in WEB_TOOLS:
         monkeypatch.setattr(worker_module, name, getattr(fake, name))
     monkeypatch.setattr(settings, "tavily_api_key", "test-key")
     return fake
@@ -274,7 +278,7 @@ class ExplodingTools:
     """Every web tool fails the test if called."""
 
     def __init__(self, monkeypatch):
-        for name in ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many"):
+        for name in WEB_TOOLS:
             monkeypatch.setattr(worker_module, name, self._forbidden(name))
 
     @staticmethod
@@ -418,3 +422,92 @@ async def test_a_corpus_build_waits_for_slow_sources(fake_store, fake_embedder, 
     notes = await _mode_worker(fake_store, fake_embedder, "build")._fetch_and_store("query")
     assert notes == []
     assert "https://arxiv.org/abs/1" in fake_store.sources
+
+
+# ---- the memory shortcut ----
+
+
+@pytest.fixture
+def trusting_memory(monkeypatch):
+    """Every stored chunk is a strong match, and one is enough."""
+    monkeypatch.setattr(settings, "memory_hit_threshold", 0.0)
+    monkeypatch.setattr(settings, "retrieval_k", 1)
+
+
+async def test_pages_fetched_for_this_question_are_not_memory(
+    fake_store, fake_embedder, backup_tools, trusting_memory
+):
+    # Regression: a dependent sub-question answered from the pages its own
+    # question's first wave had just stored, and never searched the web.
+    worker = _mode_worker(fake_store, fake_embedder, "live")
+    first = await worker.run("bm25")
+    assert not first.used_memory_only and backup_tools.tavily_calls == 1
+
+    second = await worker.run("bm25 scoring")
+    assert not second.used_memory_only and backup_tools.tavily_calls == 2
+
+    # The next question's worker may use them: they were fetched before it started.
+    later = await _mode_worker(fake_store, fake_embedder, "live").run("bm25")
+    assert later.used_memory_only and later.sufficient is True
+    assert backup_tools.tavily_calls == 2
+
+
+async def test_old_pages_are_not_memory(fake_store, fake_embedder, backup_tools, trusting_memory):
+    fake_store.now = lambda: datetime.now(UTC) - timedelta(days=settings.memory_max_age_days + 1)
+    await _mode_worker(fake_store, fake_embedder, "build").run("bm25")
+    fake_store.now = lambda: datetime.now(UTC)
+
+    result = await _mode_worker(fake_store, fake_embedder, "live").run("bm25")
+    assert not result.used_memory_only
+    assert "memory matches are too old; searching the web" in result.notes
+
+
+async def test_memory_matches_are_graded(fake_store, fake_embedder, backup_tools, trusting_memory):
+    await _mode_worker(fake_store, fake_embedder, "build").run("bm25")
+    calls = backup_tools.tavily_calls
+    grader = FakeLLM(_grade(False, "bm25 formula"), _grade(True))
+
+    result = await _mode_worker(fake_store, fake_embedder, "live", grader).run("bm25")
+
+    assert not result.used_memory_only and backup_tools.tavily_calls == calls + 1
+    assert "memory matches graded insufficient; searching the web" in result.notes
+    assert result.sufficient is True and len(grader.calls) == 2
+
+
+def _retrieved(chunk_id: int) -> Retrieved:
+    return Retrieved(chunk_id, f"chunk {chunk_id}", f"https://{chunk_id}.example", None, 0.5)
+
+
+def test_a_retry_adds_to_the_earlier_passages():
+    merged = worker_module._merge([_retrieved(3), _retrieved(1)], [_retrieved(1), _retrieved(2)])
+    assert [c.chunk_id for c in merged] == [3, 1, 2]
+
+
+async def test_the_last_verdict_is_kept_and_earlier_passages_stay(
+    fake_store, fake_embedder, backup_tools
+):
+    seen: list[str] = []
+
+    def grade(prompt):
+        seen.append(prompt)
+        return _grade(False, "a rewritten query")
+
+    result = await _mode_worker(fake_store, fake_embedder, "build", FakeLLM(grade)).run("bm25")
+
+    assert result.sufficient is False and result.retries == 1
+    assert "retries exhausted; using best available context" in result.notes
+    first_ids = {c.chunk_id for c in result.chunks[: settings.retrieval_k]}
+    assert first_ids <= {c.chunk_id for c in result.chunks}
+
+
+async def test_the_grader_reads_whole_passages(fake_store, fake_embedder):
+    grader = FakeLLM(GRADE_SUFFICIENT)
+    worker = _mode_worker(fake_store, fake_embedder, "build", grader)
+    passage = "BM25 ranks documents. " * 60  # ~1,300 characters
+
+    await worker._grade(
+        "How does BM25 rank?", [Retrieved(1, passage, "https://a.example", None, 1)]
+    )
+
+    prompt = grader.calls[0]["prompt"]
+    assert passage in prompt

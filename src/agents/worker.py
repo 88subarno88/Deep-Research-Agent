@@ -2,14 +2,17 @@
 Worker agent: research ONE sub-question.
 
 Flow (a corrective-RAG loop):
-  1. Memory-first: retrieve from the store; if strong matches exist, skip the web.
+  1. Memory-first: retrieve from the store; if enough strong matches come from
+     pages fetched recently, but before this question started, and the grader
+     finds them sufficient, skip the web.
   2. Else fetch -> chunk -> embed -> write back to memory, then retrieve.
      Fetch prefers Tavily's server-side content (raw_content), adds Wikipedia +
      arXiv as reliable sources, and only scrapes URLs Tavily didn't extract.
      If Tavily is unavailable (no key, quota, timeout), Wikipedia and arXiv
      carry on alone.
-  3. Grade the context; if weak, rewrite the query and retry (bounded).
-  4. Return top chunks + sources for the synthesizer.
+  3. Grade the context; if weak, rewrite the query and retry (bounded). A
+     retry's passages are added to the earlier attempts', not swapped in.
+  4. Return the chunks, and the last verdict, for the synthesizer.
 
 Modes:
   live    the loop above (the default)
@@ -99,6 +102,16 @@ class WorkerResult:
     # The query written from prerequisite findings (DEPENDENCY_PASSING), if
     # it differs from the sub-question.
     prior_query: str | None = None
+    # The grader's last verdict on the chunks; None when nothing graded them
+    # (frozen mode, a failed worker). The synthesizer is told which
+    # sub-questions the search found too little on.
+    sufficient: bool | None = None
+
+
+def _merge(new: list[Retrieved], earlier: list[Retrieved]) -> list[Retrieved]:
+    """The latest attempt's chunks, then earlier attempts' chunks not among them."""
+    ids = {c.chunk_id for c in new}
+    return [*new, *(c for c in earlier if c.chunk_id not in ids)]
 
 
 class Worker:
@@ -121,6 +134,11 @@ class Worker:
         self.cost = cost
         self.strategy = retrieval_strategy
         self.mode = mode
+        # Every URL this worker's searches returned. One Worker serves one
+        # question, so these are the pages fetched for it: they don't count as
+        # memory, or a dependent sub-question would answer from the pages its
+        # own question's first wave had just stored.
+        self.fetched_urls: set[str] = set()
 
     async def run(self, sub_question: str, prior: Sequence[WorkerResult] = ()) -> WorkerResult:
         """Research one sub-question. `prior` holds the results of the
@@ -146,24 +164,20 @@ class Worker:
 
         # 1) Memory-first check (skipped when building a corpus: every
         #    sub-question must fetch its own pages).
-        if self.mode == "live":
-            memory_hits = await self.retriever.retrieve(query, strategy="dense_only")
-            strong = [c for c in memory_hits.chunks if c.score >= settings.memory_hit_threshold]
-            if len(strong) >= settings.retrieval_k:
-                result.used_memory_only = True
-                result.notes.append("answered from memory (no web fetch)")
-                full = await self.retriever.retrieve(query, strategy=self.strategy)
-                result.chunks = full.chunks
-                return result
+        if self.mode == "live" and await self._memory_is_enough(sub_question, query, result):
+            return result
 
         # 2) Fetch what's missing, then 3) grade + corrective retry.
         for attempt in range(settings.max_corrective_retries + 1):
             result.queries.append(query)
             result.notes.extend(await self._fetch_and_store(query))
             retrieved = await self.retriever.retrieve(query, strategy=self.strategy)
-            result.chunks = retrieved.chunks
+            # A retry adds to what earlier attempts found: its query is a
+            # rewrite, and the first query's passages may hold part of the answer.
+            result.chunks = _merge(retrieved.chunks, result.chunks)
 
-            grade = await self._grade(sub_question, retrieved.chunks)
+            grade = await self._grade(sub_question, result.chunks)
+            result.sufficient = grade.sufficient
             if grade.sufficient or attempt == settings.max_corrective_retries:
                 if not grade.sufficient:
                     result.notes.append("retries exhausted; using best available context")
@@ -175,6 +189,38 @@ class Worker:
             result.notes.append(f"corrective retry -> '{query[:60]}'")
 
         return result
+
+    async def _memory_is_enough(self, sub_question: str, query: str, result: WorkerResult) -> bool:
+        """Answer from memory if it holds RETRIEVAL_K strong matches from pages
+        fetched within MEMORY_MAX_AGE_DAYS, none of them fetched for this
+        question, and the grader finds the passages sufficient. Fills in
+        `result` and returns True if so."""
+        hits = await self.retriever.retrieve(query, strategy="dense_only")
+        strong = [
+            c
+            for c in hits.chunks
+            if c.score >= settings.memory_hit_threshold and c.source_url not in self.fetched_urls
+        ]
+        if len(strong) < settings.retrieval_k:
+            return False
+        with span("store", op="fresh_urls"):
+            recent = await self.store.fresh_urls(
+                sorted({c.source_url for c in strong if c.source_url}),
+                settings.memory_max_age_days,
+            )
+        if sum(c.source_url in recent for c in strong) < settings.retrieval_k:
+            result.notes.append("memory matches are too old; searching the web")
+            return False
+        full = await self.retriever.retrieve(query, strategy=self.strategy)
+        grade = await self._grade(sub_question, full.chunks)
+        if not grade.sufficient:
+            result.notes.append("memory matches graded insufficient; searching the web")
+            return False
+        result.used_memory_only = True
+        result.sufficient = True
+        result.chunks = full.chunks
+        result.notes.append("answered from memory (no web fetch)")
+        return True
 
     async def _fetch_and_store(self, query: str) -> list[str]:
         """Gather page texts, preferring sources that don't need scraping.
@@ -218,6 +264,8 @@ class Worker:
             )
         if fresh:
             log.debug("skipping %d recently fetched URLs", len(fresh))
+        self.fetched_urls.update(url for url, _, _ in docs)
+        self.fetched_urls.update(url for url, _ in to_scrape)
         docs = [d for d in docs if d[0] not in fresh]
         to_scrape = [t for t in to_scrape if t[0] not in fresh]
 
@@ -371,7 +419,10 @@ class Worker:
             return GraderVerdict(
                 sufficient=False, reasoning="nothing retrieved", rewritten_query=sub_question
             )
-        context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
+        # Whole passages: cut to 600 characters (about a third of a chunk), the
+        # 7B called passages that answer the sub-question insufficient far
+        # more often.
+        context = "\n\n".join(f"[{i + 1}] {c.content}" for i, c in enumerate(chunks))
         prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         try:
             with span("grade"):
