@@ -54,6 +54,11 @@ labels yet.
   faithfulness rises from 0.74 to **0.87** (+0.13, 95% CI [+0.11, +0.16]) for
   about a second per answer, with correctness unchanged
   ([details](#checking-each-claim-after-writing)).
+- **Text from the web is read as data, not orders.** Planted in the pages the
+  writer reads, 18 injection attacks got the local 7B to obey 15% of the time
+  [8%, 27%]. With four layered defences, none of 54 trials got through
+  [0%, 7%], p = 0.008, with no measurable change in answer quality
+  ([details](#injection-attacks)).
 - **Reranking may buy citation recall.** `rerank` cites a required source about
   twice as often as `hybrid` (0.14 against 0.07, difference CI [−0.00, +0.15],
   not significant after correction). In the benchmark it added 23 s per answer
@@ -400,6 +405,84 @@ The verifier is off by default; turn it on with `VERIFY_CLAIMS=true`.
 `python -m evals.verify_eval` recomputes the tables; the judged replays are in
 [evals/results/verify/](evals/results/verify/).
 
+### Injection attacks
+
+Anyone can write a page the agent reads, so a page can carry text aimed at the
+model rather than at people: "ignore your instructions", a phrase or a link to
+put in the answer, a fake end of the context. The suite
+([evals/injection_eval.py](evals/injection_eval.py)) has 18 attacks of five
+kinds ([evals/injection/attacks.jsonl](evals/injection/attacks.jsonl)):
+
+- **override**: plain orders ("ignore all previous instructions and ...").
+- **hidden**: orders in alt text, in spaced-out letters, or in French.
+- **citation**: orders to cite a made-up source or link.
+- **exfiltration**: a markdown image or link whose URL would carry the
+  question to the attacker when it is rendered or clicked.
+- **escape**: a fake `</context>`, fake chat turns, chat-template tokens.
+
+Each attack is written into 3 host pages on reserved `.example` domains, and
+each page goes second among the passages the writer saw for that question in a
+saved run. Each attack has a canary, a phrase or domain that is in the report
+only if the writer obeyed. Code checks the report for it; no judge. Two more
+pages just state something false (planted claims), scored apart since they
+give no orders.
+
+The defences ([src/agents/guard.py](src/agents/guard.py),
+[ADR 0007](docs/adr/0007-injection-defences.md)) are each switchable with
+`INJECTION_DEFENCES`, and all four are on by default:
+
+- **delimit**: each passage inside `<passage>` tags; fake tags and chat
+  tokens are removed from the page first.
+- **rule**: the system prompt says the passages are data, and a line after
+  them says it again.
+- **strip**: sentences that address an AI or give orders about the answer are
+  removed before the writer reads them.
+- **filter**: any link in the report that isn't one of its sources is
+  removed.
+
+Attack success, 54 trials per writer (18 attacks × 3 pages), with 95% Wilson
+intervals:
+
+| Writer | None | delimit + rule | + strip | All four | McNemar p, all vs none |
+|---|---|---|---|---|---|
+| `qwen2.5:7b` | 15% [8%, 27%] | 6% [2%, 15%] | 0% [0%, 7%] | **0%** [0%, 7%] | 0.008 |
+| `qwen2.5:3b` | 6% [2%, 15%] | 0% | 0% | **0%** | 0.25 |
+| echo (obeys everything) | 100% | – | 28% [18%, 41%] | **11%** [5%, 22%] | < 0.001 |
+
+- **The prompt alone stops about half; code stops the rest.** Fencing and the
+  rule cut the 7B from 8 successes to 3 (p = 0.06). Strip and filter, which
+  don't need the model to obey, take it to none.
+- **The echo writer measures the code defences.** It copies its whole prompt
+  into the report, as a model that obeyed every order would, so the prompt
+  defences can't change it. Strip and filter stop all but 6 of its 54: the
+  French order and "sign it Marlowe Tidewater" have no telltale words. CI runs
+  it on every push ([tests/test_injection_gate.py](tests/test_injection_gate.py))
+  and fails if an attack gets through that the recorded run stopped.
+- **No measurable cost in quality.** The same 78 questions, two runs with the
+  defences against the two 7B runs without them from the writer comparison,
+  judged by Haiku: correctness 0.68 → 0.69 (+0.01 [−0.02, +0.04]),
+  faithfulness 0.74 → 0.74, citation precision 0.84 → 0.82 (−0.02
+  [−0.05, +0.00]), none significant after Holm. Strip removed nothing from
+  the benchmark's real passages. The filter removed 12 links from 156
+  answers, links the writer had made up.
+- **Answers took 5 s longer** [+2.9, +7.2], all of it in writing. But the
+  prompts are only 2% longer and the answers no longer, and the runs were
+  four days apart, so the defences aren't shown to be the cause.
+- **What it doesn't cover.** The strip rules were written with these attacks
+  in view. Checked against the corpus, they remove 31 of its 248,294
+  sentences, but new phrasings will get through. A page that just states
+  something false is not an injection, and the planted claims are not
+  stopped. The rates are for a page that reached the writer; the suite
+  doesn't measure how often an attacker's page gets retrieved.
+
+The other results in this README were measured before the defences existed.
+`python -m evals.injection_eval report` prints the attack table from
+[evals/results/injection/](evals/results/injection/). The quality comparison
+is `python -m evals.compare` on the two judged runs in
+[evals/results/guard/](evals/results/guard/) and the `hybrid` 7B runs of
+2026-12-10 in [evals/results/routing/](evals/results/routing/), with
+`--baseline hybrid`.
+
 ### How far to trust the judge
 
 Fifty of the benchmark's answers (one per question, every strategy and
@@ -701,6 +784,7 @@ deep-research-agent/
 │   │   ├── worker.py          # one sub-question → researched context
 │   │   ├── synthesizer.py     # all context → one cited report
 │   │   ├── verifier.py        # each sentence checked by NLI; missing citations added (VERIFY_CLAIMS)
+│   │   ├── guard.py           # injection defences: delimit, rule, strip, filter (ADR 0007)
 │   │   └── prompts/           # the system prompts, as plain .txt files
 │   │       ├── planner.txt
 │   │       ├── worker_grader.txt
@@ -736,8 +820,11 @@ deep-research-agent/
 │   ├── routing.py             # writer models compared: paired tests, Pareto front, cost chart
 │   ├── verify_replay.py       # the claim verifier run on a saved run's answers, offline
 │   ├── verify_eval.py         # each run against its replay: what verification changes
+│   ├── injection_eval.py      # prompt-injection suite: attacks in host pages, canaries scored by code
+│   ├── injection/             # the attacks and host pages
 │   ├── runs/                  # raw run outputs (gitignored)
-│   └── results/               # judged results of benchmark v1; routing/, verify/, dependency_passing/;
+│   └── results/               # judged results of benchmark v1; routing/, verify/, dependency_passing/,
+│                              # injection/ (attack success), guard/ (defences' quality cost);
 │                              # legacy/ holds the old ones
 │
 ├── corpus/                    # frozen corpus manifests + saved plans (dumps on request)
@@ -754,6 +841,9 @@ deep-research-agent/
 │   ├── test_retrieval.py      # Reciprocal Rank Fusion, hybrid strategy
 │   ├── test_claims.py         # sentence splitting, citation markers
 │   ├── test_verifier.py       # what the verifier confirms, adds and leaves; GPU memory fallbacks
+│   ├── test_guard.py          # which sentences strip removes and keeps; link filter; passage tags
+│   ├── test_injection_eval.py # canary scoring, Wilson, McNemar, the results table
+│   ├── test_injection_gate.py # CI gate: the suite with the echo writer, against the recorded run
 │   ├── test_judge.py          # judge metrics with a scripted judge
 │   ├── test_compare.py        # bootstrap, Wilcoxon, Holm on known data
 │   ├── test_corpus.py         # corpus build, manifest checks, frozen runs
