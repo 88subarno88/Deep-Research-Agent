@@ -40,7 +40,7 @@ from pathlib import Path
 from statistics import mean
 
 from evals.dataset import DATASET_PATH, dataset_sha256, load_dataset
-from evals.generate import ARM_FLAGS
+from evals.generate import arm_tags
 from evals.judge import RESULTS_DIR
 from src.orchestrator import STRATEGIES
 
@@ -199,9 +199,8 @@ def load_result(path: Path) -> Result:
                 values[key][q["id"]] = float(v)
     git = run.get("git", {})
     label = run.get("strategy", data["run_id"])
-    for name, tag in ARM_FLAGS:  # its own arm: same strategy, a different agent
-        if (run.get("settings") or {}).get(name):
-            label += f" +{tag}"
+    for tag in arm_tags(run.get("settings") or {}):  # same strategy, a different agent
+        label += f" +{tag}"
     return Result(
         label=label,
         strategy=run.get("strategy", "?"),

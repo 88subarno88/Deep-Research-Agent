@@ -5,6 +5,16 @@ each choice was made is in the [ADRs](docs/adr/README.md).
 
 ## Unreleased
 
+### Added
+- **A research loop** (`MAX_ITERATIONS`, off by default): a gap finder lists
+  what the report still doesn't answer, and the agent researches that and
+  writes again, up to `MAX_TOTAL_SUBQUESTIONS`
+  ([ADR 0008](docs/adr/0008-research-loop.md)). Progress streams as
+  `gaps_found` events in the API, UI and MCP server. On corpus v1 a second and
+  third round took two to three times as long and didn't improve the answers.
+- `evals/iterations.py` splits one looping run into a run per round, so the
+  rounds are judged and compared on the same questions and research.
+
 ### Changed
 - **The claim check is on by default** (`VERIFY_CLAIMS`); the Docker image,
   which has no GPU, turns it off. The default strategy is now a setting

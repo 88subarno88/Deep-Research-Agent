@@ -13,6 +13,7 @@ been superseded.
 | [0005](0005-api-and-jobs.md) | A FastAPI service: jobs run in-process and stored in Postgres, progress streamed as server-sent events | S14 | 2026-12-10 |
 | [0006](0006-mcp-server.md) | The MCP server is a client of the research API, not a second copy of the agent | S16 | 2026-12-10 |
 | [0007](0007-injection-defences.md) | Retrieved text is data: fenced passages, a prompt rule, orders stripped, and only source links kept | S19 | 2026-12-14 |
+| [0008](0008-research-loop.md) | A research loop that looks for gaps in its own report, off by default: more rounds took longer and didn't improve the answers | S21 | 2026-12-15 |
 
 New records take the next number and the same headings: Context, Decision,
 Consequences.

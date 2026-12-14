@@ -39,7 +39,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -48,6 +48,7 @@ import httpx
 from evals import corpus as corpora
 from evals.corpus import CORPUS_DIR, CorpusError
 from evals.dataset import DATASET_PATH, QUESTION_TYPES, dataset_sha256, load_dataset
+from src.agents.synthesizer import Report
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.memory.store import MemoryStore
@@ -97,9 +98,17 @@ ARM_FLAGS = (
 )
 
 
+def arm_tags(values: Mapping) -> list[str]:
+    """Tags for the settings in `values` that change the agent: ["deps", "iter3"]."""
+    tags = [tag for name, tag in ARM_FLAGS if values.get(name)]
+    if (values.get("max_iterations") or 1) > 1:
+        tags.append(f"iter{values['max_iterations']}")
+    return tags
+
+
 def arm_name(strategy: str) -> str:
     """The strategy, marked for each setting that changes the agent: hybrid+deps."""
-    return "".join([strategy, *(f"+{tag}" for name, tag in ARM_FLAGS if getattr(settings, name))])
+    return "".join([strategy, *(f"+{tag}" for tag in arm_tags(settings.model_dump()))])
 
 
 def redacted_settings() -> dict:
@@ -207,18 +216,10 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
         return out | {"answer": "", "sources": [], "plan": [], "workers": [], "cost": {}}
 
     report = result.report
-    numbers = {url: i + 1 for i, url in enumerate(report.sources)}
-    sources = [{"n": n, "url": url, "title": None, "passages": []} for url, n in numbers.items()]
-    for chunk in report.context:
-        source = sources[numbers[chunk.source_url or "unknown"] - 1]
-        source["title"] = source["title"] or chunk.source_title
-        source["passages"].append(
-            {"chunk_id": chunk.chunk_id, "text": chunk.content, "score": round(chunk.score, 6)}
-        )
     return out | {
         "error": error or result.error,
         "answer": report.text,
-        "sources": sources,
+        "sources": report_sources(report),
         "dropped_chunks": report.dropped_chunks,
         "verification": report.verification.to_dict() if report.verification else None,
         "guard": {
@@ -244,7 +245,35 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
         "cost": result.cost,
         "trace_id": result.trace_id,
         "timings": result.timings,
+        # The research loop (MAX_ITERATIONS): how many reports were written,
+        # and each one before the last, so one run shows every iteration.
+        "iterations": result.iterations,
+        "drafts": [
+            {
+                "iteration": d.iteration,
+                "answer": d.report.text,
+                "sources": report_sources(d.report),
+                "verification": d.report.verification.to_dict() if d.report.verification else None,
+                "subquestions": d.subquestions,
+                "seconds": d.seconds,
+                "cost": d.cost,
+            }
+            for d in result.drafts
+        ],
     }
+
+
+def report_sources(report: Report) -> list[dict]:
+    """The numbered sources of a report, each with the passages the writer saw."""
+    numbers = {url: i + 1 for i, url in enumerate(report.sources)}
+    sources = [{"n": n, "url": url, "title": None, "passages": []} for url, n in numbers.items()]
+    for chunk in report.context:
+        source = sources[numbers[chunk.source_url or "unknown"] - 1]
+        source["title"] = source["title"] or chunk.source_title
+        source["passages"].append(
+            {"chunk_id": chunk.chunk_id, "text": chunk.content, "score": round(chunk.score, 6)}
+        )
+    return sources
 
 
 # ---- the run ----
@@ -323,6 +352,8 @@ async def generate(
             was_on = bool(manifest["settings"].get(name))
             if was_on != bool(getattr(settings, name)):
                 raise ValueError(f"run {resume} had {name.upper()}={was_on}; set it the same")
+        if arm_tags(manifest["settings"]) != arm_tags(settings.model_dump()):
+            raise ValueError(f"run {resume} was {'+'.join(arm_tags(manifest['settings']))}")
         if manifest["dataset"].get("type") != question_type:
             raise ValueError(f"run {resume} used --type {manifest['dataset'].get('type')}")
     else:

@@ -60,6 +60,8 @@ def result_payload(result: RunResult) -> dict:
         "cost": result.cost,
         "timings": result.timings,
         "trace_id": result.trace_id,
+        # Reports written (MAX_ITERATIONS); the plan includes the later ones' gaps.
+        "iterations": result.iterations,
     }
 
 

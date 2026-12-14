@@ -83,6 +83,11 @@ labels yet.
   change rose by more, so that is run-to-run noise. What it measurably does is
   retrieve slightly better chunks (nDCG@5 +0.04 to +0.06)
   ([details](#dependency-passing)).
+- **Looping doesn't help either, so it's off by default too.** Letting the
+  agent look for gaps in its report and research them doubled the time
+  (81 s → 160 s) and left correctness no better (0.71 → 0.68, 95% CI of the
+  change [−0.07, +0.02])
+  ([details](#more-rounds-of-research)).
 
 The whole pipeline runs **locally** on one 6 GB laptop GPU, so the agent costs
 nothing in API fees. [What was wrong with the old numbers](#what-was-wrong-with-the-old-numbers)
@@ -496,6 +501,48 @@ is `python -m evals.compare` on the two judged runs in
 2026-12-10 in [evals/results/routing/](evals/results/routing/), with
 `--baseline hybrid`.
 
+### More rounds of research
+
+With `MAX_ITERATIONS` above 1, the agent loops
+([ADR 0008](docs/adr/0008-research-loop.md)): after each report, a gap finder
+([src/agents/gaps.py](src/agents/gaps.py)) lists what it still doesn't answer
+as new sub-questions, those are researched, and the report is written again.
+It stops when no gaps are left, after `MAX_ITERATIONS` reports, or at
+`MAX_TOTAL_SUBQUESTIONS` (12) sub-questions.
+
+One run of the 78 questions with up to three rounds (`hybrid`, the local
+`qwen2.5:7b`, corpus v1) kept every draft, and Haiku judged each question's
+report as it stood after each round:
+
+| Rounds | Correctness | Faithfulness | Citation precision | Sub-questions | Tokens | Latency (mean) |
+|---|---|---|---|---|---|---|
+| 1 | **0.71** [0.65, 0.77] | 0.85 [0.81, 0.89] | 0.83 [0.79, 0.87] | 3.3 | 7,273 | 81 s |
+| 2 | 0.68 [0.63, 0.74] | 0.84 [0.78, 0.88] | 0.77 [0.72, 0.81] | 4.9 | 15,474 | 160 s |
+| 3 | 0.66 [0.61, 0.72] | 0.82 [0.77, 0.87] | 0.76 [0.71, 0.80] | 6.6 | 22,021 | 213 s |
+
+- **More rounds didn't make the answers better, so the loop is off by
+  default.** Against one round, correctness changes by −0.03 [−0.07, +0.02]
+  after two and −0.04 [−0.09, +0.00] after three. Neither is significant, but
+  a gain above +0.02 is unlikely.
+- **Citations got slightly less precise:** −0.06 [−0.10, −0.02] after two
+  rounds (p = 0.04 after Holm). After three, −0.07 [−0.12, −0.03], the
+  bootstrap says significant (p = 0.04) and the Wilcoxon test doesn't
+  (p = 0.19).
+- **It costs two to three times the time and tokens.**
+- **The gap finder rarely says "done".** 69 of the 78 questions used all three
+  rounds. Many of its gaps widen the question instead of filling a hole: for
+  "What is the Tavily Search API designed for?" it asked which industries use
+  it, then about data privacy.
+- **Little new reaches the writer.** A second round adds about 3 passages to
+  the 11 the writer had, and 89% of those 11 stay. By the last round, 62 of 78
+  questions had passages left out because the 12k-token context was full.
+
+The limits: the corpus is frozen, so later rounds could only search pages
+already stored, where a live run would fetch new ones; it is one run; and the
+gap finder is the same 7B. A stronger model on the live web may do better, and
+that isn't measured. `python -m evals.iterations report` prints the paired
+tests from [evals/results/iterations/](evals/results/iterations/).
+
 ### How far to trust the judge
 
 Fifty of the benchmark's answers (one per question, every strategy and
@@ -636,9 +683,12 @@ against its own measurements. What changed:
 
 Every result above was measured before these changes. Benchmarks on the frozen
 corpus never grade or touch memory, so the first three don't affect them; the
-writer's new prompt and the full arXiv texts (which need a corpus rebuild) do,
-and haven't been measured yet. Nor has the "found too little" mark, which only
-live runs produce: in a first live test the 7B opened by saying the passages
+writer's new prompt and the full arXiv texts (which need a corpus rebuild) do.
+The new prompt has one run, the first round of
+[the research loop's](#more-rounds-of-research): correctness 0.71 and
+faithfulness 0.85, against 0.69 and 0.87 for the verified 7B before. That
+isn't a controlled comparison, but nothing broke. The arXiv texts haven't been
+measured, nor has the "found too little" mark, which only live runs produce: in a first live test the 7B opened by saying the passages
 didn't cover a sub-question, then answered it from them.
 
 ## Limitations
@@ -798,7 +848,7 @@ the GPU and the job queue live in one place.
   fenced in tags, sentences that give the reader orders are removed first, and
   links in the report that aren't sources are removed after
   ([injection attacks](#injection-attacks)).
-- An optional **claim check** (`VERIFY_CLAIMS=true`) reads the finished report
+- A **claim check** (`VERIFY_CLAIMS`, on by default) reads the finished report
   sentence by sentence with an NLI model and adds the citation a sentence was
   missing ([details](#checking-each-claim-after-writing)).
 
@@ -862,7 +912,10 @@ the same chunks.
 6. **Check claims.** Each sentence is checked against the passages and a
    missing citation is added where one entails it (`VERIFY_CLAIMS`, on by
    default).
-7. **Evaluate.** When run through the harness, the answer is saved, then judged.
+7. **Look for gaps** (off by default). With `MAX_ITERATIONS` above 1, a gap
+   finder lists what the report still doesn't answer, and steps 2–6 run again
+   on those sub-questions ([why it's off](#more-rounds-of-research)).
+8. **Evaluate.** When run through the harness, the answer is saved, then judged.
 
 ---
 
@@ -906,11 +959,13 @@ deep-research-agent/
 │   │   ├── planner.py         # question → sub-questions + dependency graph
 │   │   ├── worker.py          # one sub-question → researched context
 │   │   ├── synthesizer.py     # all context → one cited report
+│   │   ├── gaps.py            # what a draft still doesn't answer → new sub-questions (MAX_ITERATIONS)
 │   │   ├── verifier.py        # each sentence checked by NLI; missing citations added (VERIFY_CLAIMS)
 │   │   ├── guard.py           # injection defences: delimit, rule, strip, filter (ADR 0007)
 │   │   └── prompts/           # the system prompts, as plain .txt files
 │   │       ├── planner.txt
 │   │       ├── worker_grader.txt
+│   │       ├── gap_finder.txt
 │   │       ├── synthesizer.txt
 │   │       ├── synthesizer_reminder.txt  # citation rules repeated after the passages
 │   │       └── query_rewrite.txt
@@ -943,10 +998,12 @@ deep-research-agent/
 │   ├── routing.py             # writer models compared: paired tests, Pareto front, cost chart
 │   ├── verify_replay.py       # the claim verifier run on a saved run's answers, offline
 │   ├── verify_eval.py         # each run against its replay: what verification changes
+│   ├── iterations.py          # the research loop: one run split by round, each round judged
 │   ├── injection_eval.py      # prompt-injection suite: attacks in host pages, canaries scored by code
 │   ├── injection/             # the attacks and host pages
 │   ├── runs/                  # raw run outputs (gitignored)
 │   └── results/               # judged results of benchmark v1; routing/, verify/, dependency_passing/,
+│                              # iterations/ (the research loop),
 │                              # injection/ (attack success), guard/ (defences' quality cost);
 │                              # legacy/ holds the old ones
 │
@@ -1101,7 +1158,9 @@ curl -s localhost:8000/research/<job id>                       # status, timings
 ```
 The stream sends `plan_ready`, a `worker_done` per sub-question,
 `synthesis_started`, then `report_ready` (or `error`), and resumes from
-`Last-Event-ID` after a dropped connection. Jobs run one at a time by default
+`Last-Event-ID` after a dropped connection. With `MAX_ITERATIONS` above 1, each
+further round sends `gaps_found`, then its own `worker_done` events and
+`synthesis_started`. Jobs run one at a time by default
 (one GPU); each client IP may ask 5 questions a minute and 50 a day, of at most
 500 characters (`API_*` settings in `.env.example`).
 
