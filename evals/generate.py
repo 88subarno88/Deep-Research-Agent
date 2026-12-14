@@ -90,7 +90,11 @@ def git_state(root: Path = REPO_ROOT) -> dict:
 
 
 # Settings that change the agent, and how a run made with one on is marked.
-ARM_FLAGS = (("dependency_passing", "deps"), ("verify_claims", "verify"))
+ARM_FLAGS = (
+    ("dependency_passing", "deps"),
+    ("verify_claims", "verify"),
+    ("injection_defences", "guard"),
+)
 
 
 def arm_name(strategy: str) -> str:
@@ -217,6 +221,10 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
         "sources": sources,
         "dropped_chunks": report.dropped_chunks,
         "verification": report.verification.to_dict() if report.verification else None,
+        "guard": {
+            "stripped_sentences": report.stripped_sentences,
+            "removed_links": report.removed_links,
+        },
         "plan": [sq.model_dump() for sq in result.plan.subquestions],
         # Sub-questions whose worker raised: the answer was written without
         # them, which `error` doesn't show (S12: 12 of 34 lost to GPU OOM).
@@ -313,7 +321,7 @@ async def generate(
             raise ValueError(f"run {resume} used the models {manifest.get('models')}, not {models}")
         for name, _ in ARM_FLAGS:
             was_on = bool(manifest["settings"].get(name))
-            if was_on != getattr(settings, name):
+            if was_on != bool(getattr(settings, name)):
                 raise ValueError(f"run {resume} had {name.upper()}={was_on}; set it the same")
         if manifest["dataset"].get("type") != question_type:
             raise ValueError(f"run {resume} used --type {manifest['dataset'].get('type')}")

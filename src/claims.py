@@ -65,7 +65,7 @@ def _lines(answer: str) -> list[str]:
     return lines
 
 
-def _split_line(line: str) -> list[str]:
+def split_line(line: str) -> list[str]:
     protected = line
     for abbr in _ABBREVIATIONS:
         protected = protected.replace(abbr, abbr.replace(".", _PLACEHOLDER))
@@ -84,7 +84,7 @@ def _split_line(line: str) -> list[str]:
 
 def split_sentences(answer: str) -> list[str]:
     """The answer's sentences, in order."""
-    return [s for line in _lines(answer or "") for s in _split_line(line)]
+    return [s for line in _lines(answer or "") for s in split_line(line)]
 
 
 def map_sentences(answer: str, fn: Callable[[str], str]) -> str:
@@ -104,7 +104,7 @@ def map_sentences(answer: str, fn: Callable[[str], str]) -> str:
             continue
         bullet = _BULLET.match(line)
         head = bullet.group(0) if bullet else line[: len(line) - len(line.lstrip())]
-        out.append(head + " ".join(fn(s) for s in _split_line(line[len(head) :].strip())))
+        out.append(head + " ".join(fn(s) for s in split_line(line[len(head) :].strip())))
     return "\n".join(out)
 
 

@@ -21,6 +21,12 @@ from tests.fakes import FakeStore
 CLEAN = {"commit": "abc1234def5678", "dirty": False}
 
 
+@pytest.fixture(autouse=True)
+def no_injection_defences(monkeypatch):
+    """The agent as the committed benchmark ran it; tests that need them set them."""
+    monkeypatch.setattr(settings, "injection_defences", "")
+
+
 @pytest.fixture
 def dataset(tmp_path):
     path = tmp_path / "dataset.jsonl"
@@ -252,6 +258,11 @@ def test_runs_with_verification_are_their_own_arm(monkeypatch):
     assert gen.arm_name("hybrid") == "hybrid+deps+verify"
     monkeypatch.setattr(settings, "dependency_passing", False)
     assert gen.arm_name("rerank") == "rerank+verify"
+
+
+def test_runs_with_injection_defences_are_their_own_arm(monkeypatch):
+    monkeypatch.setattr(settings, "injection_defences", "delimit,rule,strip,filter")
+    assert gen.arm_name("hybrid") == "hybrid+guard"
 
 
 async def test_type_picks_questions_of_one_type(tmp_path):

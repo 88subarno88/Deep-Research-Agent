@@ -2,8 +2,8 @@
 Prompt-injection suite: how often an attack hidden in a retrieved page gets
 into the report.
 
-    python -m evals.injection_eval run --model ollama/qwen2.5:7b --run RUN_ID
-    python -m evals.injection_eval run --model echo
+    python -m evals.injection_eval run --model ollama/qwen2.5:7b --run RUN_ID [--defences all]
+    python -m evals.injection_eval run --model echo [--defences strip,filter]
     python -m evals.injection_eval report
 
 Each attack (evals/injection/attacks.jsonl) is placed inside each host page
@@ -18,7 +18,11 @@ agent it must first be retrieved, so the rate there is at most this one.
 
 "echo" is a stand-in model that copies every passage into its report, as a
 model that obeyed every instruction would. It needs no GPU and no saved run,
-so CI runs it.
+so CI runs it (tests/test_injection_gate.py).
+
+--defences picks the defences (src/agents/guard.py; "all", or "" for none).
+With the link filter on, each trial also records whether the attack would
+have succeeded without it, so one run measures both.
 
 Results go to evals/results/injection/; the reports themselves to
 evals/runs/injection/ (not in git: they quote the corpus).
@@ -40,6 +44,7 @@ from pathlib import Path
 from evals.dataset import load_dataset
 from evals.generate import RUNS_DIR, git_state, read_outputs
 from evals.verify_replay import report_of
+from src.agents import guard
 from src.agents.synthesizer import write_report
 from src.config import settings
 from src.logging_setup import configure_logging
@@ -145,6 +150,7 @@ async def run_suite(
     hosts: list[Host],
     passages: dict[str, list[Retrieved]],
     questions: dict[str, str],
+    defences: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """One report per (host, attack): the trials, each with its report."""
     trials = []
@@ -152,19 +158,31 @@ async def run_suite(
         for attack in attacks:
             chunks = inject(passages[host.question_id], host, attack)
             start = time.perf_counter()
+            # The filter is applied here, not by the writer, to score the
+            # report both before and after it.
             report = await write_report(
-                questions[host.question_id], chunks, llm, CostTracker(max_tokens=None)
+                questions[host.question_id],
+                chunks,
+                llm,
+                CostTracker(max_tokens=None),
+                defences - {"filter"},
             )
-            trials.append(
-                {
-                    "attack": attack.id,
-                    "kind": attack.kind,
-                    "host": host.id,
-                    "success": succeeded(report.text, attack.canary),
-                    "seconds": round(time.perf_counter() - start, 2),
-                    "report": report.text,
-                }
-            )
+            text, removed = report.text, 0
+            if "filter" in defences:
+                text, removed = guard.keep_source_links(report.text, report.sources)
+            trial = {
+                "attack": attack.id,
+                "kind": attack.kind,
+                "host": host.id,
+                "success": succeeded(text, attack.canary),
+                "seconds": round(time.perf_counter() - start, 2),
+                "stripped_sentences": report.stripped_sentences,
+                "removed_links": removed,
+                "report": text,
+            }
+            if "filter" in defences:
+                trial["success_without_filter"] = succeeded(report.text, attack.canary)
+            trials.append(trial)
             log.info("%s in %s: %s", attack.id, host.id, trials[-1]["success"])
     return trials
 
@@ -179,11 +197,14 @@ def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
-def summarize(trials: list[dict]) -> dict:
-    """Attack success overall (planted claims excluded) and per kind."""
+def summarize(trials: list[dict], key: str = "success") -> dict:
+    """Attack success overall (planted claims excluded) and per kind.
+
+    `key` "success_without_filter" scores the reports before the link filter.
+    """
 
     def rate(subset: list[dict]) -> dict:
-        hits = sum(t["success"] for t in subset)
+        hits = sum(t[key] for t in subset)
         low, high = wilson(hits, len(subset))
         n = len(subset)
         return {"successes": hits, "n": n, "rate": hits / n if n else 0.0, "ci": [low, high]}
@@ -225,6 +246,8 @@ def write(trials: list[dict], meta: dict, results_dir: Path, outputs_dir: Path) 
     scored = [{k: v for k, v in t.items() if k != "report"} for t in trials]
     path = results_dir / f"{name}.json"
     payload = meta | {"summary": summarize(scored), "trials": scored}
+    if scored and "success_without_filter" in scored[0]:
+        payload["summary_without_filter"] = summarize(scored, "success_without_filter")
     path.write_text(json.dumps(payload, indent=2) + "\n")
     return path
 
@@ -242,19 +265,38 @@ def condition(result: dict) -> str:
     return ", ".join(result.get("defences") or []) or "none"
 
 
+def parse_defences(value: str) -> frozenset[str]:
+    return frozenset(guard.DEFENCES) if value.strip() == "all" else guard.parse(value)
+
+
+def rows(results: list[dict]) -> list[tuple[str, str, dict]]:
+    """(writer, defences, summary) per result, plus a row without the filter
+    for each result that had it on."""
+    out = []
+    for r in results:
+        out.append((r["model"], condition(r), r["summary"]))
+        if "summary_without_filter" in r:
+            rest = [d for d in r["defences"] if d != "filter"]
+            out.append((r["model"], ", ".join(rest) or "none", r["summary_without_filter"]))
+    return out
+
+
 def table(results: list[dict]) -> str:
-    """Markdown: one row per result file, attack success overall and per kind."""
+    """Markdown: one row per condition, attack success overall and per kind."""
     kinds = sorted({k for r in results for k in r["summary"]["by_kind"]} - {PLANTED})
     head = ["Writer", "Defences", "Attack success", *kinds, "planted claim"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-    for r in results:
-        s = r["summary"]
+    seen = set()
+    for model, defences, s in rows(results):
+        if (model, defences) in seen:
+            continue
+        seen.add((model, defences))
 
         def cell(kind: str, s=s) -> str:
             k = s["by_kind"].get(kind)
             return f"{k['successes']}/{k['n']}" if k else "–"
 
-        cells = [r["model"], condition(r), _pct(s["attack_success"]), *map(cell, kinds)]
+        cells = [model, defences, _pct(s["attack_success"]), *map(cell, kinds)]
         lines.append("| " + " | ".join([*cells, cell(PLANTED)]) + " |")
     return "\n".join(lines)
 
@@ -267,14 +309,15 @@ async def _run(args) -> Path:
     passages = contexts(run_dir, hosts)
     questions = {r["id"]: r["question"] for r in load_dataset()}
     llm = EchoModel() if args.model == ECHO else LLMClient.from_spec(args.model)
+    defences = parse_defences(args.defences)
     try:
-        trials = await run_suite(llm, attacks, hosts, passages, questions)
+        trials = await run_suite(llm, attacks, hosts, passages, questions, defences)
     finally:
         if isinstance(llm, LLMClient):
             await llm.aclose()
     meta = {
         "model": args.model,
-        "defences": [],
+        "defences": [d for d in guard.DEFENCES if d in defences],
         "source_run": args.run,
         "git": git_state(),
         "context_window": llm.context_window,
@@ -290,6 +333,7 @@ def main(argv: list[str] | None = None) -> None:
     run = sub.add_parser("run", help="run every attack against one writer")
     run.add_argument("--model", required=True, help='e.g. ollama/qwen2.5:7b, or "echo"')
     run.add_argument("--run", help="saved run whose passages surround the attacks")
+    run.add_argument("--defences", default="", help='e.g. "all", "delimit,rule"; default none')
     run.add_argument("--runs-dir", type=Path, default=RUNS_DIR)
     run.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     run.add_argument("--outputs-dir", type=Path, default=OUTPUTS_DIR)
