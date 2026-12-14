@@ -97,6 +97,16 @@ significant +0.08 is within run-to-run noise
 ([details](../README.md#dependency-passing)). The retrieval gain behind it is real but
 small.
 
+**More rounds of research.** Letting the agent find gaps in its own report,
+research them and rewrite it took correctness from 0.71 to 0.68 after a second
+round and 0.66 after a third. Neither change is significant, but a useful gain
+is unlikely (the intervals end at +0.02 and +0.00), and the time goes from
+81 s to 160 s and 213 s ([details](../README.md#more-rounds-of-research)). My
+first explanation, that new passages push good ones out of a full context, was
+wrong: 89% of the first round's passages stay. What I see instead is a 7B gap
+finder that almost never says "done" and asks about side topics. The corpus is
+frozen, so this doesn't show what looping does on the live web.
+
 **Retrieval made unanswerable questions worse.** Without retrieval the model
 handled them well (0.92); with passages on a nearby topic in front of it, it
 answers anyway more often (0.74–0.78). Only 10 such questions, so the intervals
