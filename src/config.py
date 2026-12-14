@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     # Whole pages are chunked; this only guards against pathological pages
     # (a 200k-character page is ~75 chunks).
     max_page_chars: int = 200_000
+    # An uploaded document (src/memory/documents.py) over this is refused, not
+    # cut: about 1,000 chunks, some 500 pages of plain text.
+    max_document_chars: int = 2_000_000
+    max_upload_mb: int = 20
     # Don't re-read a URL stored within this many days.
     refetch_after_days: float = 7.0
     # Pages one worker scrapes at once (Tavily returns most pages' text itself).
@@ -200,6 +204,10 @@ class Settings(BaseSettings):
     # Strategies the API offers, comma-separated, e.g. "closed_book,hybrid" for
     # a demo without the reranker. Empty: all of them.
     api_strategies: str = ""
+    # Let clients upload, list, search and delete documents. The API has no
+    # accounts: whoever reaches it can read every document, so a public
+    # deployment must turn this off (the Docker image does).
+    api_documents: bool = True
     # Where `python -m src.api` listens. The Docker image sets 0.0.0.0.
     api_host: str = "127.0.0.1"
     api_port: int = 8000

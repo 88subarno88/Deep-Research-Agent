@@ -19,6 +19,7 @@ import ipaddress
 import json
 from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import httpx
 
@@ -81,6 +82,15 @@ def visitor_ip(headers: Mapping[str, str], peer: str | None) -> str | None:
     return None
 
 
+def passages_from(data: Mapping) -> str:
+    """Where a `worker_done` event's passages came from, in words."""
+    n, docs = data.get("n_chunks", 0), data.get("n_docs", 0)
+    if docs and docs == n:
+        return "your documents"
+    web = "memory" if data.get("used_memory_only") else "the web"
+    return f"{web} and your documents" if docs else web
+
+
 def _detail(response: httpx.Response) -> str:
     """The reason a request was refused, in words for the UI."""
     try:
@@ -99,6 +109,8 @@ def _detail(response: httpx.Response) -> str:
 def _body(response: httpx.Response) -> dict:
     """A successful response's JSON. Anything else answering at the API's
     address (another server on the port, a proxy's error page) is an ApiError."""
+    if response.status_code == 204:
+        return {}
     try:
         return response.json()
     except ValueError:
@@ -130,12 +142,29 @@ class ResearchApi:
     def strategies(self) -> dict:
         return self._request("GET", "/strategies")
 
-    def submit(self, question: str, strategy: str, client_ip: str | None = None) -> dict:
+    def documents(self) -> list[dict]:
+        return self._request("GET", "/documents")["documents"]
+
+    def add_document(self, name: str, data: bytes) -> dict:
+        """Upload a file, or replace the one with this name. Embedding a long
+        document on a CPU takes minutes, hence the timeout."""
+        path = f"/documents/{quote(name, safe='')}"
+        return self._request("PUT", path, content=data, timeout=600.0)
+
+    def delete_document(self, name: str) -> None:
+        self._request("DELETE", f"/documents/{quote(name, safe='')}")
+
+    def submit(
+        self, question: str, strategy: str, client_ip: str | None = None, scope: str = "web"
+    ) -> dict:
         """`client_ip` is the visitor's address, for the API's per-IP limit: an API
         that trusts this client (a proxy it knows) counts it instead of ours."""
         headers = {"X-Forwarded-For": client_ip} if client_ip else {}
         return self._request(
-            "POST", "/research", json={"question": question, "strategy": strategy}, headers=headers
+            "POST",
+            "/research",
+            json={"question": question, "strategy": strategy, "scope": scope},
+            headers=headers,
         )
 
     def job(self, job_id: str) -> dict:
@@ -189,17 +218,21 @@ class AsyncResearchApi:
     async def strategies(self) -> dict:
         return await self._request("GET", "/strategies")
 
-    async def submit(self, question: str, strategy: str | None = None) -> dict:
+    async def submit(self, question: str, strategy: str | None = None, scope: str = "web") -> dict:
         """`strategy` None means the API's default."""
-        return await self._request(
-            "POST", "/research", json={"question": question, "strategy": strategy}
-        )
+        body = {"question": question, "strategy": strategy, "scope": scope}
+        return await self._request("POST", "/research", json=body)
+
+    async def documents(self) -> list[dict]:
+        return (await self._request("GET", "/documents"))["documents"]
 
     async def job(self, job_id: str) -> dict:
         return await self._request("GET", f"/research/{job_id}")
 
-    async def search_memory(self, query: str, k: int = 5, strategy: str | None = None) -> dict:
-        params: dict[str, str | int] = {"q": query, "k": k}
+    async def search_memory(
+        self, query: str, k: int = 5, strategy: str | None = None, scope: str = "web"
+    ) -> dict:
+        params: dict[str, str | int] = {"q": query, "k": k, "scope": scope}
         if strategy:
             params["strategy"] = strategy
         return await self._request("GET", "/memory/search", params=params)

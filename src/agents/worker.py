@@ -25,6 +25,14 @@ Modes:
           no grading, no rewritten queries, so two strategies see the same
           corpus and differ only in how they rank it. The corrective loop's
           pages are in the corpus already: the build ran it.
+
+Scopes (what a live question may read; src/memory/documents.py):
+  web     the loop above, on web pages only (the default)
+  docs    the user's documents only: the same grade-and-retry loop, but every
+          search stays in the database. Nothing is sent to a search engine
+  both    the web loop, then the documents' best passages added to it. The web
+          loop never sees them: its queries are rewritten from what it read, so
+          a document's text could otherwise end up in a web search
 """
 
 from __future__ import annotations
@@ -32,7 +40,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -89,6 +97,9 @@ def _warn_once(message: str) -> None:
 WORKER_MODES = ("live", "build", "frozen")
 
 
+SCOPES = ("web", "docs", "both")
+
+
 class FetchForbidden(RuntimeError):
     """Something tried to reach the web in frozen mode."""
 
@@ -114,6 +125,11 @@ class WorkerResult:
     # sub-questions the search found too little on.
     sufficient: bool | None = None
 
+    @property
+    def n_docs(self) -> int:
+        """How many of the chunks come from the user's documents."""
+        return sum(c.namespace == "docs" for c in self.chunks)
+
 
 def _merge(new: list[Retrieved], earlier: list[Retrieved]) -> list[Retrieved]:
     """The latest attempt's chunks, then earlier attempts' chunks not among them."""
@@ -131,9 +147,14 @@ class Worker:
         cost: CostTracker,
         retrieval_strategy: str = "hybrid",
         mode: str = "live",
+        scope: str = "web",
     ):
         if mode not in WORKER_MODES:
             raise ValueError(f"unknown worker mode {mode!r}; expected one of {WORKER_MODES}")
+        if scope not in SCOPES:
+            raise ValueError(f"unknown scope {scope!r}; expected one of {SCOPES}")
+        if scope != "web" and mode != "live":
+            raise ValueError(f"{mode} runs read the corpus only, not documents")
         self.store = store
         self.retriever = retriever
         self.embedder = embedder
@@ -141,6 +162,7 @@ class Worker:
         self.cost = cost
         self.strategy = retrieval_strategy
         self.mode = mode
+        self.scope = scope
         # Every URL this worker's searches returned. One Worker serves one
         # question, so these are the pages fetched for it: they don't count as
         # memory, or a dependent sub-question would answer from the pages its
@@ -157,6 +179,10 @@ class Worker:
     async def _run(self, sub_question: str, prior: Sequence[WorkerResult] = ()) -> WorkerResult:
         result = WorkerResult(sub_question=sub_question, chunks=[])
         query = sub_question
+        if self.scope == "both":  # this query goes to the web: web findings only
+            prior = [
+                replace(p, chunks=[c for c in p.chunks if c.namespace == "web"]) for p in prior
+            ]
         prior = [p for p in prior if p.chunks]
         if settings.dependency_passing and prior:
             query = await self._query_from_prior(sub_question, prior)
@@ -168,7 +194,42 @@ class Worker:
             result.used_memory_only = True
             result.chunks = (await self.retriever.retrieve(query, strategy=self.strategy)).chunks
             return result
+        if self.scope == "docs":
+            return await self._search_documents(sub_question, query, result)
 
+        await self._search_web(sub_question, query, result)
+        if self.scope == "both":
+            found = await self.retriever.retrieve(
+                sub_question, strategy=self.strategy, namespace="docs"
+            )
+            result.chunks = _merge(result.chunks, found.chunks)
+            if found.chunks and not result.sufficient:
+                # The documents may hold what the web lacked. Only the verdict
+                # is used; its rewritten query, written from both, goes nowhere.
+                grade = await self._grade(sub_question, result.chunks)
+                result.sufficient = grade.sufficient
+        return result
+
+    async def _search_documents(
+        self, sub_question: str, query: str, result: WorkerResult
+    ) -> WorkerResult:
+        """The corrective loop on the user's documents: no web, no writes."""
+        for attempt in range(settings.max_corrective_retries + 1):
+            found = await self.retriever.retrieve(query, strategy=self.strategy, namespace="docs")
+            result.chunks = _merge(found.chunks, result.chunks)
+            grade = await self._grade(sub_question, result.chunks)
+            result.sufficient = grade.sufficient
+            if grade.sufficient or attempt == settings.max_corrective_retries:
+                break
+            result.retries += 1
+            query = grade.rewritten_query.strip() or query
+            result.notes.append(f"corrective retry in the documents -> '{query[:60]}'")
+        return result
+
+    async def _search_web(
+        self, sub_question: str, query: str, result: WorkerResult
+    ) -> WorkerResult:
+        """Memory first, then the web with the corrective loop."""
         # 1) Memory-first check (skipped when building a corpus: every
         #    sub-question must fetch its own pages).
         if self.mode == "live" and await self._memory_is_enough(sub_question, query, result):

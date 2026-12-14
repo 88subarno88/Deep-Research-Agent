@@ -51,6 +51,7 @@ def result_payload(result: RunResult) -> dict:
             {
                 "sub_question": wr.sub_question,
                 "n_chunks": len(wr.chunks),
+                "n_docs": wr.n_docs,
                 "used_memory_only": wr.used_memory_only,
                 "retries": wr.retries,
                 "failed": wr.failed,
@@ -64,6 +65,7 @@ def result_payload(result: RunResult) -> dict:
         "iterations": result.iterations,
         # "single" (one search) or "full" (planned); RESEARCH_EFFORT.
         "effort": result.effort,
+        "scope": result.scope,
     }
 
 
@@ -92,10 +94,10 @@ class JobRunner:
         """Jobs queued or running in this process."""
         return len(self._tasks)
 
-    async def submit(self, question: str, strategy: str) -> Job:
+    async def submit(self, question: str, strategy: str, scope: str = "web") -> Job:
         if self.in_flight >= self.max_queued:
             raise QueueFull(f"{self.in_flight} jobs already waiting; try again later")
-        job = await self.jobs.create(question, strategy)
+        job = await self.jobs.create(question, strategy, scope)
         task = asyncio.create_task(self._run(job), name=f"job {job.id}")
         self._tasks[job.id] = task
         task.add_done_callback(lambda _: self._tasks.pop(job.id, None))
@@ -133,7 +135,7 @@ class JobRunner:
             async with self._slots:  # queued until a slot is free
                 await self.jobs.start(job.id)
                 orchestrator = await self.orchestrator_for(job.strategy)
-                result = await orchestrator.run(job.question, on_event)
+                result = await orchestrator.run(job.question, on_event, scope=job.scope)
         except asyncio.CancelledError:  # shutdown, queued or running
             error = "the server shut down before the job finished"
             await self._close(job.id, None, error, ProgressEvent("error", {"message": error}, 0))

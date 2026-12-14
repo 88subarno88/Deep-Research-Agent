@@ -158,8 +158,12 @@ class FakeStore:
             raise EmbeddingModelMismatch(self.embedding_model, model_name)
         self.embedding_model = model_name
 
-    async def upsert_document(self, url, title, content, chunks, embeddings) -> str:
-        self.sources[url] = {"title": title, "fetched_at": self.now()}
+    async def upsert_document(
+        self, url, title, content, chunks, embeddings, namespace="web"
+    ) -> str:
+        if self.sources.get(url, {}).get("namespace", namespace) != namespace:
+            raise ValueError(f"{url} is already stored in another namespace")
+        self.sources[url] = {"title": title, "fetched_at": self.now(), "namespace": namespace}
         digest = content_hash(content)
         old = next((d for d in self.documents if d["url"] == url), None)
         if old is not None and old["content_hash"] == digest:
@@ -177,10 +181,11 @@ class FakeStore:
                 {
                     "id": next(self._ids),
                     "document_id": doc_id,
-                    "url": url,
-                    "title": title,
+                    "url": chunk.metadata.get("url") or url,
+                    "title": chunk.metadata.get("title") or title,
                     "content": chunk.content,
                     "embedding": emb,
+                    "namespace": namespace,
                 }
             )
         return "inserted" if old is None else "replaced"
@@ -197,20 +202,47 @@ class FakeStore:
         stored = {d["url"] for d in self.documents}
         return {u for u in urls if u in stored and self.sources[u]["fetched_at"] > cutoff}
 
-    async def dense_search(self, query_embedding: list[float], k: int) -> list[Retrieved]:
+    async def dense_search(
+        self, query_embedding: list[float], k: int, namespace: str = "web"
+    ) -> list[Retrieved]:
         scored = [
             (sum(a * b for a, b in zip(query_embedding, c["embedding"], strict=True)), c)
             for c in self.chunks
+            if c["namespace"] == namespace
         ]
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [_retrieved(c, score) for score, c in scored[:k]]
 
-    async def keyword_search(self, query: str, k: int) -> list[Retrieved]:
+    async def keyword_search(self, query: str, k: int, namespace: str = "web") -> list[Retrieved]:
         terms = set(_words(query))
-        scored = [(len(terms & set(_words(c["content"]))), c) for c in self.chunks]
+        chunks = [c for c in self.chunks if c["namespace"] == namespace]
+        scored = [(len(terms & set(_words(c["content"]))), c) for c in chunks]
         scored = [pair for pair in scored if pair[0] > 0]
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [_retrieved(c, float(score)) for score, c in scored[:k]]
+
+    async def list_documents(self) -> list[dict]:
+        ids = {d["url"]: d["id"] for d in self.documents}
+        rows = [
+            {
+                "name": s["title"],
+                "url": url,
+                "added_at": s["fetched_at"],
+                "chunks": sum(c["document_id"] == ids[url] for c in self.chunks),
+            }
+            for url, s in self.sources.items()
+            if s["namespace"] == "docs"
+        ]
+        return sorted(rows, key=lambda r: r["added_at"], reverse=True)
+
+    async def delete_document(self, url: str) -> bool:
+        if self.sources.get(url, {}).get("namespace") != "docs":
+            return False
+        del self.sources[url]
+        doc = next(d for d in self.documents if d["url"] == url)
+        self.documents.remove(doc)
+        self.chunks = [c for c in self.chunks if c["document_id"] != doc["id"]]
+        return True
 
     async def count_chunks(self) -> int:
         return len(self.chunks)
@@ -241,7 +273,14 @@ def _words(text: str) -> list[str]:
 
 
 def _retrieved(chunk: dict, score: float) -> Retrieved:
-    return Retrieved(chunk["id"], chunk["content"], chunk["url"], chunk["title"], float(score))
+    return Retrieved(
+        chunk["id"],
+        chunk["content"],
+        chunk["url"],
+        chunk["title"],
+        float(score),
+        chunk["namespace"],
+    )
 
 
 class InMemoryJobStore:
@@ -257,9 +296,9 @@ class InMemoryJobStore:
         if self.fail:
             raise ConnectionError("database unreachable")
 
-    async def create(self, question: str, strategy: str) -> Job:
+    async def create(self, question: str, strategy: str, scope: str = "web") -> Job:
         self._check()
-        job = Job(new_job_id(), question, strategy, "queued", datetime.now(UTC))
+        job = Job(new_job_id(), question, strategy, "queued", datetime.now(UTC), scope=scope)
         self.jobs[job.id] = job
         self.log[job.id] = []
         return job

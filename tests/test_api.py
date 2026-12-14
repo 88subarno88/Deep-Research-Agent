@@ -15,12 +15,13 @@ from fastapi.testclient import TestClient
 from src.agents.planner import Plan
 from src.agents.synthesizer import Report
 from src.agents.worker import WorkerResult
-from src.api.app import Services, create_app
+from src.api.app import Documents, Services, create_app
 from src.api.runner import JobRunner, result_payload
 from src.config import settings
 from src.memory.store import Retrieved
 from src.orchestrator import Orchestrator, ProgressEvent, RunResult, _Emitter
 from tests.fakes import FakeLLM, InMemoryJobStore
+from tests.pdfs import make_pdf
 
 PLAN = {
     "subquestions": [
@@ -37,11 +38,13 @@ class ScriptedOrchestrator:
     def __init__(self, step: float = 0.01, crash: bool = False, budget: bool = False):
         self.step, self.crash, self.budget = step, crash, budget
         self.questions: list[str] = []
+        self.scopes: list[str] = []
 
-    async def run(self, query: str, on_event=None) -> RunResult:
+    async def run(self, query: str, on_event=None, scope="web") -> RunResult:
         import asyncio
 
         self.questions.append(query)
+        self.scopes.append(scope)
         emit = _Emitter(on_event)
         plan = Plan.model_validate(PLAN)
         try:
@@ -67,7 +70,14 @@ class ScriptedOrchestrator:
 
 
 def make_client(
-    orchestrator=None, *, jobs=None, max_concurrent=1, max_queued=20, setup_error=None, search=None
+    orchestrator=None,
+    *,
+    jobs=None,
+    max_concurrent=1,
+    max_queued=20,
+    setup_error=None,
+    search=None,
+    documents=None,
 ):
     jobs = jobs if jobs is not None else InMemoryJobStore()
     orchestrator = orchestrator or ScriptedOrchestrator()
@@ -88,7 +98,7 @@ def make_client(
             if jobs.fail:
                 raise ConnectionError("down")
 
-        return Services(jobs, runner, check_database, runner.aclose, search)
+        return Services(jobs, runner, check_database, runner.aclose, search, documents)
 
     client = TestClient(create_app(services))
     client.jobs, client.orchestrator, client.strategies_asked = jobs, orchestrator, asked
@@ -383,6 +393,7 @@ def test_the_offered_strategies_can_be_limited(monkeypatch):
         assert client.get("/strategies").json() == {
             "strategies": ["closed_book", "dense_only"],
             "default": "closed_book",  # hybrid isn't offered
+            "documents": True,
         }
         rerank = client.post("/research", json={"question": "q", "strategy": "rerank"})
         assert rerank.status_code == 422 and "unknown strategy 'rerank'" in rerank.text
@@ -396,8 +407,8 @@ def test_the_offered_strategies_can_be_limited(monkeypatch):
 def recording_search(chunks=None):
     calls = []
 
-    async def search(query, strategy, k):
-        calls.append((query, strategy, k))
+    async def search(query, strategy, k, namespace):
+        calls.append((query, strategy, k, namespace))
         found = (
             chunks
             if chunks is not None
@@ -417,6 +428,7 @@ def test_memory_search_returns_passages_with_the_default_strategy():
     assert r.json() == {
         "query": "what is RRF",
         "strategy": "hybrid",
+        "scope": "web",
         "results": [
             {
                 "chunk_id": 7,
@@ -427,7 +439,7 @@ def test_memory_search_returns_passages_with_the_default_strategy():
             }
         ],
     }
-    assert search.calls == [("what is RRF", "hybrid", 3)]
+    assert search.calls == [("what is RRF", "hybrid", 3, "web")]
 
 
 def test_memory_search_takes_only_retrieval_strategies(monkeypatch):
@@ -453,3 +465,88 @@ def test_memory_search_validates_the_query_and_k():
 def test_memory_search_without_a_search_service_is_unavailable():
     with make_client() as client:
         assert client.get("/memory/search", params={"q": "x"}).status_code == 503
+
+
+# The user's documents
+
+
+@pytest.fixture
+def docs_client(fake_store, fake_embedder):
+    async def embedder():
+        return fake_embedder
+
+    with make_client(documents=Documents(fake_store, embedder)) as client:
+        yield client
+
+
+def test_documents_are_uploaded_listed_replaced_and_deleted(docs_client):
+    put = docs_client.put("/documents/my%20plan.pdf", content=make_pdf("Ship in May.", ""))
+    assert put.status_code == 201
+    assert put.json() == {
+        "name": "my plan.pdf",
+        "status": "inserted",
+        "chunks": 1,
+        "pages": 2,
+        "pages_without_text": 1,
+    }
+    again = docs_client.put("/documents/my%20plan.pdf", content=make_pdf("Ship in June."))
+    assert (again.status_code, again.json()["status"]) == (200, "replaced")
+    [listed] = docs_client.get("/documents").json()["documents"]
+    assert (listed["name"], listed["chunks"]) == ("my plan.pdf", 1)
+
+    assert docs_client.delete("/documents/my%20plan.pdf").status_code == 204
+    assert docs_client.delete("/documents/my%20plan.pdf").status_code == 404
+    assert docs_client.get("/documents").json() == {"documents": []}
+
+
+def test_a_bad_upload_is_refused_with_the_reason(docs_client, monkeypatch):
+    wrong = docs_client.put("/documents/a.exe", content=b"x")
+    assert wrong.status_code == 422 and "unsupported file type" in wrong.json()["detail"]
+    scan = docs_client.put("/documents/scan.pdf", content=make_pdf(""))
+    assert scan.status_code == 422 and "no OCR" in scan.json()["detail"]
+
+    monkeypatch.setattr(settings, "max_upload_mb", 1)
+    big = b"x" * (1024 * 1024 + 1)
+    assert docs_client.put("/documents/a.txt", content=big).status_code == 413
+    parts = (big[i : i + 65536] for i in range(0, len(big), 65536))  # no Content-Length
+    assert docs_client.put("/documents/a.txt", content=parts).status_code == 413
+    assert docs_client.get("/documents").json() == {"documents": []}
+
+
+def test_a_question_can_be_limited_to_the_documents(docs_client):
+    body = {"question": "When?", "scope": "docs"}
+    early = docs_client.post("/research", json=body)
+    assert early.status_code == 409 and "upload one first" in early.json()["detail"]
+
+    docs_client.put("/documents/a.md", content=b"Ship in May.")
+    job = docs_client.post("/research", json=body).json()
+    assert job["scope"] == "docs"
+    wait_finished(docs_client, job["id"])
+    assert docs_client.orchestrator.scopes == ["docs"]
+
+    closed = docs_client.post("/research", json=body | {"strategy": "closed_book"})
+    assert closed.status_code == 422 and "reads nothing" in closed.json()["detail"]
+    assert docs_client.post("/research", json=body | {"scope": "all"}).status_code == 422
+
+
+def test_documents_can_be_turned_off():
+    with make_client(search=recording_search()) as client:
+        assert client.get("/documents").status_code == 403
+        assert client.put("/documents/a.md", content=b"x").status_code == 403
+        assert client.delete("/documents/a.md").status_code == 403
+        body = {"question": "q", "scope": "both"}
+        assert client.post("/research", json=body).status_code == 403
+        params = {"q": "x", "scope": "docs"}
+        assert client.get("/memory/search", params=params).status_code == 403
+
+
+def test_another_site_cant_upload_from_a_browser(docs_client):
+    # A browser asks first before a cross-site PUT. No CORS headers means no.
+    preflight = docs_client.options(
+        "/documents/a.md",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "PUT"},
+    )
+    assert preflight.status_code == 405
+    assert "access-control-allow-origin" not in preflight.headers
+    # The request a page can send without asking isn't accepted at all.
+    assert docs_client.post("/documents/a.md", content=b"x").status_code == 405
