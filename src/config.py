@@ -105,6 +105,30 @@ class Settings(BaseSettings):
     # rewritten from what they found (one LLM call each). Off until the
     # benchmark shows it helps (README, "Dependency passing").
     dependency_passing: bool = False
+    # After the report is written, an NLI cross-encoder checks each sentence
+    # against the passages it cites (src/agents/verifier.py). A sentence its
+    # sources don't entail gets the citation of a passage that does, if any;
+    # nothing is deleted. Measured on the S17 runs against the Haiku judge:
+    # "entailed" is right 99% of the time, but NLI also misses ~45% of the
+    # claims the judge accepts, so "not entailed" can't justify removing one.
+    verify_claims: bool = False
+    nli_model: str = "cross-encoder/nli-deberta-v3-base"
+    # Like the reranker: "auto" is the GPU (half precision) when there is one.
+    nli_device: str = "auto"
+    # Entailment probability that counts as "the passage supports it".
+    verify_threshold: float = 0.7
+    # Premises are windows of up to this many consecutive passage sentences:
+    # NLI models are trained on short premises, and given a whole chunk they
+    # call even a copied sentence "neutral". Of 1,053 cited claims the judge
+    # accepts (sampled from the four S17 writers), whole chunks confirmed 21%,
+    # windows of up to 3 sentences 55%.
+    verify_window: int = 3
+    # Per sentence and pass, only the windows sharing the most words with it
+    # go to the NLI model (0: every window). On 24 S17 answers, checking every
+    # window took 181k pairs (~16 s an answer); the top 32 took 20k and kept 93%
+    # of the citations it added. Ranking windows with the embedder, or weighting
+    # rare words (IDF), kept fewer.
+    verify_candidates: int = 32
     # In live use, how long a worker waits for Wikipedia or arXiv before going
     # on without it. A busy arXiv (429s, retried after 10 and 30 s, and 20 s
     # read timeouts) once held searches for up to 3.5 min. Corpus builds wait

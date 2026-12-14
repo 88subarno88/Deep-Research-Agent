@@ -207,6 +207,14 @@ def test_dependency_passing_runs_are_their_own_arm(tmp_path):
     assert (c.a, c.b, c.n) == ("hybrid", "hybrid +deps", 2)
 
 
+def test_verified_runs_are_their_own_arm(tmp_path):
+    files = [
+        _result_file(tmp_path, "hybrid", [0.5, 0.5], run="off"),
+        _result_file(tmp_path, "hybrid", [1.0, 0.5], run="on", settings={"verify_claims": True}),
+    ]
+    assert {r.label for r in cmp.load_results(files)} == {"hybrid", "hybrid +verify"}
+
+
 @pytest.mark.parametrize(
     ("change", "what"),
     [

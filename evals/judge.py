@@ -16,7 +16,7 @@ reply that still doesn't validate (a refusal, say) leaves that one metric empty
 
 Metrics:
   correctness     the answer against the reference, rubric 1-5 mapped to 0-1
-  faithfulness    the answer is split into sentences by code (evals/claims.py);
+  faithfulness    the answer is split into sentences by code (src/claims.py);
                   each is judged against only the passages it cites, uncut. A
                   factual sentence that cites nothing counts as unsupported.
   unsupported_any 1.0 if any claim in the answer is unsupported
@@ -46,8 +46,8 @@ from typing import Literal, TypeVar
 from pydantic import BaseModel
 
 from evals.citations import citation_precision, citation_recall, invalid_marker_rate
-from evals.claims import cited_numbers, split_sentences
 from evals.generate import RUNS_DIR, git_state, read_outputs
+from src.claims import cited_numbers, split_sentences
 from src.config import settings
 from src.logging_setup import configure_logging
 from src.models.llm import LLMClient, StructuredOutputError, estimate_tokens

@@ -2,7 +2,8 @@
 Split an answer into the sentences the judge checks one by one.
 
 Done with code, not an LLM, so the units are deterministic: the hand labels
-for judge calibration (S10) cover exactly the same sentences.
+for judge calibration (S10) cover exactly the same sentences. The agent's
+claim verifier (src/agents/verifier.py) checks the same units.
 
 Left out: headings, horizontal rules, and the "Sources" list the synthesizer
 appends (URLs, not claims). Markdown bullets and emphasis are removed. A
@@ -13,6 +14,7 @@ stays with the sentence it follows.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 # A citation marker: [1], [1, 3], [2;4], [2-4], [1, 3-5].
 _MARKER = re.compile(r"\[(\d+(?:\s*[,;\-–]\s*\d+)*)\]")
@@ -83,6 +85,27 @@ def _split_line(line: str) -> list[str]:
 def split_sentences(answer: str) -> list[str]:
     """The answer's sentences, in order."""
     return [s for line in _lines(answer or "") for s in _split_line(line)]
+
+
+def map_sentences(answer: str, fn: Callable[[str], str]) -> str:
+    """The answer with each sentence replaced by `fn(sentence)`, in order.
+
+    The sentences are split_sentences's, except that bold markers stay in
+    them; headings, rules, bullets, blank lines and the source list are kept
+    as they are. A line's sentences are rejoined with single spaces.
+    """
+    out: list[str] = []
+    in_sources = False
+    for line in (answer or "").split("\n"):
+        in_sources = in_sources or bool(_SOURCES_HEADING.match(line))
+        skip = not line.strip() or _HEADING.match(line) or _RULE.match(line)
+        if in_sources or skip or _URL_ONLY.match(line):
+            out.append(line)
+            continue
+        bullet = _BULLET.match(line)
+        head = bullet.group(0) if bullet else line[: len(line) - len(line.lstrip())]
+        out.append(head + " ".join(fn(s) for s in _split_line(line[len(head) :].strip())))
+    return "\n".join(out)
 
 
 def cited_numbers(text: str) -> list[int]:

@@ -83,6 +83,18 @@ class Progress:
         return float(self.step), (float(self.total) if self.total else None), message
 
 
+def check_summary(verification: dict | None) -> str | None:
+    """One line on the claim check, when the API ran one."""
+    if not verification:
+        return None
+    c = verification["counts"]
+    return (
+        f"Claim check: {c['verified']} sentences confirmed by the sources they cite, "
+        f"{c['cited']} given the citation that confirms them, "
+        f"{c['unverified']} not confirmed by any passage."
+    )
+
+
 def format_report(job: dict) -> str:
     result = job["result"]
     lines = [result["answer"].strip(), ""]
@@ -91,6 +103,8 @@ def format_report(job: dict) -> str:
         lines += [f"[{i}] {url}" for i, url in enumerate(result["sources"], 1)]
     else:
         lines.append("No sources: this strategy answers from the model alone.")
+    if check := check_summary(result.get("verification")):
+        lines += ["", check]
     cost = result.get("cost") or {}
     seconds = job.get("run_s")
     details = [f"job {job['id']}", f"strategy {result.get('strategy', '?')}"]

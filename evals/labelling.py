@@ -29,10 +29,10 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from evals.claims import cited_numbers, split_sentences
 from evals.compare import result_files
 from evals.dataset import load_dataset
 from evals.generate import RUNS_DIR, read_outputs
+from src.claims import cited_numbers, split_sentences
 
 LABELS_DIR = Path(__file__).parent / "labels"
 SAMPLE_PATH = LABELS_DIR / "sample_v1.jsonl"

@@ -49,6 +49,7 @@ STAGES = (
     "rerank",
     "grade",
     "synthesize",
+    "verify",
 )
 
 

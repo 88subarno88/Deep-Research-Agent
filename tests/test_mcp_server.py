@@ -17,7 +17,7 @@ pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402
 
 from app.api_client import AsyncResearchApi, Event  # noqa: E402
-from app.mcp_server import PASSAGE_CHARS, Progress, create_server  # noqa: E402
+from app.mcp_server import PASSAGE_CHARS, Progress, check_summary, create_server  # noqa: E402
 from src.api.app import Services, create_app  # noqa: E402
 from src.api.runner import JobRunner  # noqa: E402
 from src.memory.store import Retrieved  # noqa: E402
@@ -201,3 +201,10 @@ def test_progress_names_memory_hits_failures_and_ignores_errors():
     assert progress.on(Event(4, "error", {"message": "boom"})) is None
     # A run that skips steps still ends on the total.
     assert progress.on(Event(5, "report_ready", {}))[:2] == (6.0, 6.0)
+
+
+def test_the_claim_check_is_summed_up_when_it_ran():
+    assert check_summary(None) is None
+    line = check_summary({"counts": {"verified": 7, "cited": 2, "unverified": 1}})
+    assert line.startswith("Claim check: 7 sentences confirmed")
+    assert "2 given the citation" in line and "1 not confirmed" in line

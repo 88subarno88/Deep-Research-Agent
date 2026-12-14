@@ -39,6 +39,7 @@ from pathlib import Path
 
 from src.agents.planner import Plan, plan_query
 from src.agents.synthesizer import Report, synthesize
+from src.agents.verifier import load_nli, verify
 from src.agents.worker import (
     WORKER_MODES,
     FetchForbidden,
@@ -175,6 +176,8 @@ class Orchestrator:
             # Load it now, so a broken reranker fails before the first question,
             # and in a thread: loading takes seconds and would stall the event loop.
             await asyncio.to_thread(load_reranker)
+        if settings.verify_claims:
+            await asyncio.to_thread(load_nli)  # likewise: fail early, off the event loop
 
     async def run(self, query: str, on_event: EventHandler | None = None) -> RunResult:
         """One question, as its own trace: the result carries the trace id and
@@ -219,6 +222,8 @@ class Orchestrator:
             worker_results = await self.run_workers(plan, cost, emit)
             await emit("synthesis_started", n_chunks=sum(len(wr.chunks) for wr in worker_results))
             report = await synthesize(query, worker_results, self.models.synth, cost)
+            if settings.verify_claims:
+                report = await verify(report)
             return RunResult(query, plan, worker_results, report, cost.summary(), self.strategy)
         except BudgetExceeded as exc:
             return RunResult(
