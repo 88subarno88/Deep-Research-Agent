@@ -9,11 +9,11 @@ What each iteration of the research loop adds (MAX_ITERATIONS, S21).
 A run with the loop keeps every report it wrote. `split` turns it into one
 run per iteration: in RUN_ID@k each question's answer is the report it had
 after k iterations, or its last one if the loop stopped sooner (no gaps
-left). Latency and cost are the run's at that point. So the levels are the
-same questions, researched once, and each pair of levels is a paired
-comparison: the differences are the loop's, not a second sample of the
-writer's. `report` prints the curve and the paired tests against
-iteration 1.
+left). Latency and cost are the run's at that point. So the levels share the
+same questions, plan and first round of research, and each pair of levels is
+a paired comparison. A later report is still a new draft, so the difference
+includes the writer's own variation. `report` prints the curve and the paired
+tests against iteration 1; the curve needs the split runs, which aren't in git.
 """
 
 from __future__ import annotations
@@ -86,12 +86,14 @@ def split(run_id: str, runs_dir: Path = RUNS_DIR) -> list[Path]:
 
 
 def curve_table(run_id: str, levels: int, runs_dir: Path = RUNS_DIR) -> str:
-    """Per level: how many questions were still iterating, and what it cost."""
-    lines = [
+    """Per level: how many questions were still iterating, and what it cost.
+    Empty if the split runs aren't there (a clone has only the judged results)."""
+    header = [
         "| Iteration | Still iterating | Sub-questions (mean) "
         "| Latency (median s) | Tokens (mean) |",
         "|---|---|---|---|---|",
     ]
+    lines = []
     for level in range(1, levels + 1):
         rows = [r for r in read_outputs(runs_dir / f"{run_id}{SEP}{level}") if not r.get("error")]
         if not rows:
@@ -103,7 +105,7 @@ def curve_table(run_id: str, levels: int, runs_dir: Path = RUNS_DIR) -> str:
             f"| {median(r['latency_sec'] for r in rows):.0f} "
             f"| {mean((r.get('cost') or {}).get('total_tokens', 0) for r in rows):,.0f} |"
         )
-    return "\n".join(lines)
+    return "\n".join(header + lines) if lines else ""
 
 
 def report(
@@ -116,13 +118,12 @@ def report(
     if len(paths) < 2:
         raise SystemExit(f"judge at least two levels of {run_id} with {judge} first")
     results = [load_result(p) for p in paths]
-    return "\n\n".join(
-        [
-            summary_table(results),
-            curve_table(run_id, len(results), runs_dir),
-            comparison_table(compare(results, baseline=results[0].label)),
-        ]
-    )
+    tables = [
+        summary_table(results),
+        curve_table(run_id, len(results), runs_dir),
+        comparison_table(compare(results, baseline=results[0].label)),
+    ]
+    return "\n\n".join(t for t in tables if t)
 
 
 def main(argv: list[str] | None = None) -> None:

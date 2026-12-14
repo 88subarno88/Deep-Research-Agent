@@ -104,3 +104,7 @@ def test_a_run_without_the_loop_cant_be_split(run):
     manifest.write_text(json.dumps({"settings": {"max_iterations": 1}}))
     with pytest.raises(SystemExit, match="without the loop"):
         iterations.split("r1", run)
+
+
+def test_the_curve_is_left_out_without_the_split_runs(tmp_path):
+    assert iterations.curve_table("r1", 3, tmp_path) == ""
