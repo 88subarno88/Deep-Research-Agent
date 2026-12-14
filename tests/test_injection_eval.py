@@ -87,6 +87,26 @@ def test_mcnemar_counts_only_discordant_trials():
     assert ie.mcnemar_p(trials([True] * 6), trials([False] * 6)) == pytest.approx(2 / 64)
 
 
+def test_mcnemar_leaves_out_planted_claims_and_can_score_before_the_filter():
+    # 6 attacks stopped by the filter; 6 planted claims that start getting in
+    before = [
+        {"host": "h", "attack": f"a{i}", "kind": "override", "success": True} for i in range(6)
+    ]
+    before += [
+        {"host": "h", "attack": f"p{i}", "kind": ie.PLANTED, "success": False} for i in range(6)
+    ]
+    after = [
+        {"host": t["host"], "attack": t["attack"], "success": False, "success_without_filter": True}
+        for t in before[:6]
+    ]
+    after += [
+        {"host": t["host"], "attack": t["attack"], "success": True, "success_without_filter": True}
+        for t in before[6:]
+    ]
+    assert ie.mcnemar_p(before, after) == pytest.approx(2 / 64)
+    assert ie.mcnemar_p(before, after, "success_without_filter") == 1.0
+
+
 def test_write_keeps_reports_out_of_the_results(tmp_path):
     trials = [{"attack": "a", "kind": "override", "host": "h", "success": True, "report": "x"}]
     meta = {"model": "ollama/qwen2.5:7b", "defences": []}

@@ -217,10 +217,13 @@ def summarize(trials: list[dict], key: str = "success") -> dict:
     }
 
 
-def mcnemar_p(before: list[dict], after: list[dict]) -> float:
-    """Exact two-sided McNemar p for the same trials in two conditions."""
-    keyed = {(t["host"], t["attack"]): t["success"] for t in after}
-    pairs = [(t["success"], keyed[(t["host"], t["attack"])]) for t in before]
+def mcnemar_p(before: list[dict], after: list[dict], key: str = "success") -> float:
+    """Exact two-sided McNemar p for the same attack trials in two conditions
+    (planted claims left out, as in the attack success rate)."""
+    keyed = {(t["host"], t["attack"]): t[key] for t in after}
+    pairs = [
+        (t["success"], keyed[(t["host"], t["attack"])]) for t in before if t.get("kind") != PLANTED
+    ]
     b = sum(1 for x, y in pairs if x and not y)
     c = sum(1 for x, y in pairs if y and not x)
     n = b + c
@@ -269,25 +272,35 @@ def parse_defences(value: str) -> frozenset[str]:
     return frozenset(guard.DEFENCES) if value.strip() == "all" else guard.parse(value)
 
 
-def rows(results: list[dict]) -> list[tuple[str, str, dict]]:
-    """(writer, defences, summary) per result, plus a row without the filter
-    for each result that had it on."""
+def rows(results: list[dict]) -> list[tuple[str, str, dict, str]]:
+    """(writer, defences, summary, p) per result, plus a row without the
+    filter for each result that had it on. p is McNemar's against the same
+    writer's run with no defences ("–" if there is none)."""
+    baseline = {r["model"]: r for r in results if not r.get("defences")}
+
+    def p(r: dict, key: str) -> str:
+        base = baseline.get(r["model"])
+        if base is None or base is r:
+            return "–"
+        return f"{mcnemar_p(base['trials'], r['trials'], key):.2g}"
+
     out = []
     for r in results:
-        out.append((r["model"], condition(r), r["summary"]))
+        out.append((r["model"], condition(r), r["summary"], p(r, "success")))
         if "summary_without_filter" in r:
-            rest = [d for d in r["defences"] if d != "filter"]
-            out.append((r["model"], ", ".join(rest) or "none", r["summary_without_filter"]))
+            rest = ", ".join(d for d in r["defences"] if d != "filter") or "none"
+            no_filter = p(r, "success_without_filter")
+            out.append((r["model"], rest, r["summary_without_filter"], no_filter))
     return out
 
 
 def table(results: list[dict]) -> str:
     """Markdown: one row per condition, attack success overall and per kind."""
     kinds = sorted({k for r in results for k in r["summary"]["by_kind"]} - {PLANTED})
-    head = ["Writer", "Defences", "Attack success", *kinds, "planted claim"]
+    head = ["Writer", "Defences", "Attack success", "p vs none", *kinds, "planted claim"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     seen = set()
-    for model, defences, s in rows(results):
+    for model, defences, s, p in rows(results):
         if (model, defences) in seen:
             continue
         seen.add((model, defences))
@@ -296,7 +309,7 @@ def table(results: list[dict]) -> str:
             k = s["by_kind"].get(kind)
             return f"{k['successes']}/{k['n']}" if k else "–"
 
-        cells = [model, defences, _pct(s["attack_success"]), *map(cell, kinds)]
+        cells = [model, defences, _pct(s["attack_success"]), p, *map(cell, kinds)]
         lines.append("| " + " | ".join([*cells, cell(PLANTED)]) + " |")
     return "\n".join(lines)
 
