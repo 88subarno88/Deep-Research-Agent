@@ -69,7 +69,12 @@ log = logging.getLogger(__name__)
 
 
 STRATEGIES = ("closed_book", *RETRIEVAL_STRATEGIES)
-DEFAULT_STRATEGY = "hybrid"
+
+
+def default_strategy() -> str:
+    """The strategy used when none is named: DEFAULT_STRATEGY in settings."""
+    return settings.default_strategy
+
 
 _CLOSED_BOOK_PROMPT = (Path(__file__).parent / "agents" / "prompts" / "closed_book.txt").read_text()
 
@@ -125,7 +130,7 @@ class Orchestrator:
         self,
         store: MemoryStore | None = None,
         provider: str | None = None,
-        retrieval_strategy: str = DEFAULT_STRATEGY,
+        retrieval_strategy: str | None = None,
         *,
         embedder: EmbeddingClient | None = None,
         llm: LLMClient | None = None,
@@ -133,6 +138,8 @@ class Orchestrator:
         mode: str = "live",
         plans: Mapping[str, Plan] | None = None,
     ):
+        if retrieval_strategy is None:
+            retrieval_strategy = default_strategy()
         if retrieval_strategy not in STRATEGIES:
             raise ValueError(
                 f"unknown strategy {retrieval_strategy!r}; expected one of {STRATEGIES}"
@@ -349,7 +356,7 @@ async def _demo():
         if len(sys.argv) > 1
         else "What is Reciprocal Rank Fusion and why is it used in hybrid search?"
     )
-    strategy = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_STRATEGY
+    strategy = sys.argv[2] if len(sys.argv) > 2 else default_strategy()
     orch = Orchestrator(retrieval_strategy=strategy)
     await orch.setup()
     result = await orch.run(query)

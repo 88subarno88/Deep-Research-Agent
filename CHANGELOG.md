@@ -3,6 +3,35 @@
 Each version is a git tag. Results are in the [README](README.md), and why
 each choice was made is in the [ADRs](docs/adr/README.md).
 
+## Unreleased
+
+### Changed
+- **The claim check is on by default** (`VERIFY_CLAIMS`); the Docker image,
+  which has no GPU, turns it off. The default strategy is now a setting
+  (`DEFAULT_STRATEGY`, `hybrid`): `rerank` ranks best, but doesn't fit beside
+  the 7B and the NLI model on a 6 GB GPU.
+- **The memory shortcut is checked**: memory answers a sub-question only from
+  pages fetched before the current question started and within
+  `MEMORY_MAX_AGE_DAYS` (7), and only if the grader finds them sufficient.
+- The grader reads whole passages, not their first 600 characters.
+- A corrective retry's passages are added to the first attempt's; the writer
+  is told which sub-questions the search found too little on.
+- The writer sees the sub-questions; every agent is told today's date
+  (`TODAY`; a frozen-corpus benchmark uses the corpus's build date). The
+  planner asks for only as many sub-questions as needed, up to
+  `MAX_SUBQUESTIONS`.
+- arXiv papers are stored with their full text where arXiv has an HTML
+  version, instead of the abstract alone.
+
+### Fixed
+- The planner prompt never showed `MAX_SUBQUESTIONS`; it always asked for 3–6.
+- The API warmed up the default strategy even when `API_STRATEGIES` didn't
+  offer it.
+
+### Documented
+- Why hybrid doesn't beat dense: its keyword side requires every word to
+  match, so 84 of 254 sub-questions get no keyword results.
+
 ## 1.1.0 (2026-12-14): the writer, the claim check, injection
 
 ### Added

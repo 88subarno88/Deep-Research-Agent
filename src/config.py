@@ -112,6 +112,14 @@ class Settings(BaseSettings):
     # its prompts don't change from one day to the next.
     today: str = ""
 
+    # The strategy used when none is named (API, CLI, evals). rerank ranks
+    # best (recall@5 0.75 against 0.61 for hybrid), for ~0.1 s a search on
+    # the GPU, but answer correctness didn't move. On a 6 GB card the
+    # reranker and the claim check's NLI model don't both fit beside
+    # qwen2.5:7b, and the claim check's gain shows in the answers, so it gets
+    # the room. With a larger GPU, set rerank.
+    default_strategy: str = "hybrid"
+
     max_subquestions: int = 6
     max_corrective_retries: int = 1
     # A sub-question that depends on others gets its first search query
@@ -124,7 +132,10 @@ class Settings(BaseSettings):
     # nothing is deleted. Measured on the S17 runs against the Haiku judge:
     # "entailed" is right 99% of the time, but NLI also misses ~45% of the
     # claims the judge accepts, so "not entailed" can't justify removing one.
-    verify_claims: bool = False
+    # On by default: it raised the local 7B's faithfulness from 0.74 to 0.87
+    # for about 1 s an answer on the GPU. On the CPU it takes a median of
+    # 52 s an answer (p90 79 s, 20 saved answers); the Docker image turns it off.
+    verify_claims: bool = True
     nli_model: str = "cross-encoder/nli-deberta-v3-base"
     # Like the reranker: "auto" is the GPU (half precision) when there is one.
     nli_device: str = "auto"
