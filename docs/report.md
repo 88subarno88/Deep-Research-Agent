@@ -107,6 +107,15 @@ wrong: 89% of the first round's passages stay. What I see instead is a 7B gap
 finder that almost never says "done" and asks about side topics. The corpus is
 frozen, so this doesn't show what looping does on the live web.
 
+**Planning every question.** Answering each question with a single search
+instead of a plan and several costs little correctness (0.71 → 0.68, −0.02
+[−0.09, +0.04]) and takes 34 s instead of 81 s. Letting a classifier choose
+keeps 0.71 at 65 s. What suffers is sourcing: on the questions it sent to one
+search, the original paper or docs were cited in 1 of 14 answers instead of 6.
+That met the rule I had set for switching it on and I still left it off,
+because the rule had forgotten sources
+([details](../README.md#how-much-research-a-question-needs)).
+
 **Retrieval made unanswerable questions worse.** Without retrieval the model
 handled them well (0.92); with passages on a nearby topic in front of it, it
 answers anyway more often (0.74–0.78). Only 10 such questions, so the intervals

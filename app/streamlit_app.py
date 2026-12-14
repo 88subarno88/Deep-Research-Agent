@@ -310,7 +310,9 @@ def _research(api: ResearchApi, question: str, strategy: str) -> dict:
                 # update() without expanded= collapses the box (Streamlit clears the
                 # field), which would hide the progress lines below it.
                 status.update(label="Researching...", expanded=True)
-                st.write(f"**Plan** ({data['t']:.0f} s): {len(data['subquestions'])} sub-questions")
+                n = len(data["subquestions"])
+                steps = "one search" if data.get("effort") == "single" else f"{n} sub-questions"
+                st.write(f"**Plan** ({data['t']:.0f} s): {steps}")
                 for sq in data["subquestions"]:
                     after = f" (after {', '.join(sq['depends_on'])})" if sq["depends_on"] else ""
                     st.caption(f"{sq['id']}: {sq['question']}{after}")

@@ -1,0 +1,476 @@
+{
+  "model": "ollama/qwen2.5:7b",
+  "prompt_sha256": "eaa47b60d0711bc3cc0a558ad0ca1197acee6a3aab9507140250c64052fff76f",
+  "today": "2026-12-07",
+  "dataset_sha256": "6aaf504d5972297fad4b32355ca538334ac64decb96eb16aecf5ddde204aaca7",
+  "questions": {
+    "q001": {
+      "effort": "single",
+      "reason": "This question asks about the purpose or solution provided by a specific technology.",
+      "seconds": 1.759,
+      "tokens": 322
+    },
+    "q002": {
+      "effort": "full",
+      "reason": "These models serve different purposes and have distinct architectures, requiring a comparison of their design and use cases.",
+      "seconds": 1.432,
+      "tokens": 333
+    },
+    "q003": {
+      "effort": "full",
+      "reason": "This question requires understanding the benefits of overlap in document chunking for RAG (Retrieval-Augmented Generation), which involves comparing concepts and their relevance.",
+      "seconds": 1.905,
+      "tokens": 341
+    },
+    "q004": {
+      "effort": "single",
+      "reason": "A definition is needed.",
+      "seconds": 0.742,
+      "tokens": 314
+    },
+    "q005": {
+      "effort": "single",
+      "reason": "BM25 and dense vector retrieval are two different information retrieval techniques that have distinct characteristics and use cases.",
+      "seconds": 1.356,
+      "tokens": 330
+    },
+    "q006": {
+      "effort": "single",
+      "reason": "This question asks about the purpose of a specific extension, which can be answered with a definition or explanation.",
+      "seconds": 1.394,
+      "tokens": 331
+    },
+    "q007": {
+      "effort": "single",
+      "reason": "These are two different types of approximate nearest neighbor search algorithms.",
+      "seconds": 0.972,
+      "tokens": 320
+    },
+    "q008": {
+      "effort": "full",
+      "reason": "This requires explaining a framework, which likely involves multiple components and their interactions.",
+      "seconds": 1.153,
+      "tokens": 320
+    },
+    "q009": {
+      "effort": "full",
+      "reason": "This requires comparing two types of agents in a multi-agent system.",
+      "seconds": 1.086,
+      "tokens": 330
+    },
+    "q010": {
+      "effort": "full",
+      "reason": "This question requires comparing CRAG with standard RAG pipelines, which involves understanding both systems and their differences.",
+      "seconds": 1.496,
+      "tokens": 335
+    },
+    "q011": {
+      "effort": "single",
+      "reason": "This question asks for a definition of a specific term in RAG evaluation.",
+      "seconds": 1.184,
+      "tokens": 330
+    },
+    "q012": {
+      "effort": "full",
+      "reason": "These terms are described separately and can be compared after looking up their definitions.",
+      "seconds": 1.156,
+      "tokens": 327
+    },
+    "q013": {
+      "effort": "full",
+      "reason": "This question requires examining multiple aspects of LLMs and their potential biases in a judicial context.",
+      "seconds": 1.339,
+      "tokens": 335
+    },
+    "q014": {
+      "effort": "full",
+      "reason": "This question requires comparing the benefits and use cases of local sentence-transformers versus API-based embeddings.",
+      "seconds": 1.354,
+      "tokens": 329
+    },
+    "q015": {
+      "effort": "single",
+      "reason": "A single definition is needed.",
+      "seconds": 0.776,
+      "tokens": 314
+    },
+    "q016": {
+      "effort": "single",
+      "reason": "This is a definition question.",
+      "seconds": 0.77,
+      "tokens": 315
+    },
+    "q017": {
+      "effort": "full",
+      "reason": "This question requires understanding the context of hallucination in RAG systems and the specific metrics or methods used to calculate it.",
+      "seconds": 1.498,
+      "tokens": 335
+    },
+    "q018": {
+      "effort": "single",
+      "reason": "This is a definition question.",
+      "seconds": 0.771,
+      "tokens": 314
+    },
+    "q019": {
+      "effort": "single",
+      "reason": "This requires finding the specific accuracy reported in the original RAG paper for SQuAD 3.0.",
+      "seconds": 1.51,
+      "tokens": 351
+    },
+    "q020": {
+      "effort": "full",
+      "reason": "This is a specific personal detail that likely requires multiple sources or direct information from Guido van Rossum.",
+      "seconds": 1.391,
+      "tokens": 343
+    },
+    "q021": {
+      "effort": "single",
+      "reason": "This question involves a highly specific and unlikely scenario.",
+      "seconds": 0.953,
+      "tokens": 322
+    },
+    "q022": {
+      "effort": "full",
+      "reason": "This question involves understanding a process and its dependencies.",
+      "seconds": 0.979,
+      "tokens": 329
+    },
+    "q023": {
+      "effort": "full",
+      "reason": "This question requires understanding the implications of small chunk sizes in RAG, which involves multiple aspects like processing overhead and retrieval efficiency.",
+      "seconds": 1.583,
+      "tokens": 338
+    },
+    "q024": {
+      "effort": "full",
+      "reason": "compares two options",
+      "seconds": 0.778,
+      "tokens": 335
+    },
+    "q026": {
+      "effort": "full",
+      "reason": "This question requires understanding the concept of a Corrective RAG loop and its potential infinite nature, as well as methods to prevent it.",
+      "seconds": 1.708,
+      "tokens": 339
+    },
+    "q027": {
+      "effort": "full",
+      "reason": "Explains the mechanism of asyncio in the context of web requests and API calls",
+      "seconds": 1.246,
+      "tokens": 332
+    },
+    "q028": {
+      "effort": "single",
+      "reason": "This question asks for a specific recommendation.",
+      "seconds": 0.924,
+      "tokens": 319
+    },
+    "q029": {
+      "effort": "full",
+      "reason": "This question asks about a potential failure scenario and its consequences.",
+      "seconds": 1.021,
+      "tokens": 325
+    },
+    "q030": {
+      "effort": "single",
+      "reason": "This question asks for a definition.",
+      "seconds": 1.356,
+      "tokens": 321
+    },
+    "q031": {
+      "effort": "full",
+      "reason": "This is a prediction about future events, which cannot be accurately determined from current information.",
+      "seconds": 1.209,
+      "tokens": 327
+    },
+    "q033": {
+      "effort": "single",
+      "reason": "This question asks about a specific mode and its effects.",
+      "seconds": 1.012,
+      "tokens": 322
+    },
+    "q034": {
+      "effort": "full",
+      "reason": "This question requires understanding the context of over-fetching and reranking, and the benefits or reasons behind it.",
+      "seconds": 1.562,
+      "tokens": 341
+    },
+    "q036": {
+      "effort": "full",
+      "reason": "This question requires understanding the token usage model and its pricing, which may vary between different LLM providers.",
+      "seconds": 1.565,
+      "tokens": 337
+    },
+    "q037": {
+      "effort": "single",
+      "reason": "This is a specific term in a technical field.",
+      "seconds": 1.034,
+      "tokens": 317
+    },
+    "q039": {
+      "effort": "full",
+      "reason": "This question asks about the reasoning behind a specific practice in vector stores, which involves understanding the benefits and purposes of storing metadata.",
+      "seconds": 1.626,
+      "tokens": 341
+    },
+    "q040": {
+      "effort": "single",
+      "reason": "Explains the purpose of Pydantic in the context of LLM applications",
+      "seconds": 1.212,
+      "tokens": 326
+    },
+    "q041": {
+      "effort": "full",
+      "reason": "This question requires comparing two different chunking methods in natural language processing.",
+      "seconds": 1.13,
+      "tokens": 325
+    },
+    "q043": {
+      "effort": "single",
+      "reason": "The question asks for a definition.",
+      "seconds": 0.803,
+      "tokens": 314
+    },
+    "q044": {
+      "effort": "full",
+      "reason": "This question asks about a specific metric used in retrieval systems, which likely requires looking up the definition and explanation of the metric.",
+      "seconds": 1.593,
+      "tokens": 333
+    },
+    "q046": {
+      "effort": "full",
+      "reason": "This question requires understanding the implications of large chunk sizes, which involves both performance and resource utilization.",
+      "seconds": 1.302,
+      "tokens": 331
+    },
+    "q048": {
+      "effort": "single",
+      "reason": "This question asks about the usage constraints of pgvector.",
+      "seconds": 0.966,
+      "tokens": 320
+    },
+    "q049": {
+      "effort": "single",
+      "reason": "This question asks about a specific benefit of a practice, which can be answered with a single definition or explanation.",
+      "seconds": 1.364,
+      "tokens": 331
+    },
+    "q051": {
+      "effort": "full",
+      "reason": "This question requires comparing the contents of two papers, which likely involves searching for the evaluation sections of each.",
+      "seconds": 1.406,
+      "tokens": 335
+    },
+    "q052": {
+      "effort": "full",
+      "reason": "The question asks about a specific model's architecture, which requires looking up the details of the original RAG model from the referenced paper.",
+      "seconds": 1.724,
+      "tokens": 357
+    },
+    "q053": {
+      "effort": "full",
+      "reason": "This question requires understanding the 'Lost in the Middle' findings and their implications for RAG systems, which involves multiple aspects of the findings and their application.",
+      "seconds": 1.939,
+      "tokens": 355
+    },
+    "q054": {
+      "effort": "full",
+      "reason": "This question requires finding specific performance metrics from the original RAG paper and an earlier dense retriever paper, which likely involves multiple searches to compare the results.",
+      "seconds": 1.835,
+      "tokens": 361
+    },
+    "q055": {
+      "effort": "full",
+      "reason": "The question asks about the structure built by the algorithm and a specific setting in pgvector, requiring separate searches for each part.",
+      "seconds": 1.719,
+      "tokens": 367
+    },
+    "q056": {
+      "effort": "full",
+      "reason": "This requires understanding the formula from the paper and applying it.",
+      "seconds": 1.011,
+      "tokens": 348
+    },
+    "q057": {
+      "effort": "full",
+      "reason": "This question requires understanding the ranking fusion technique and how it combines scores from different ranking algorithms.",
+      "seconds": 1.274,
+      "tokens": 362
+    },
+    "q058": {
+      "effort": "full",
+      "reason": "This question requires looking up the history of MTEB and its retrieval tasks, as well as understanding the metrics used.",
+      "seconds": 1.541,
+      "tokens": 341
+    },
+    "q059": {
+      "effort": "full",
+      "reason": "This question requires understanding the training process of DPR and how it differs from Sentence-BERT, which involves comparing their approaches.",
+      "seconds": 1.555,
+      "tokens": 347
+    },
+    "q060": {
+      "effort": "full",
+      "reason": "This question requires understanding the mathematical relationship between cosine similarity and dot product for normalized vectors, and then comparing it to a specific distance metric in pgvector.",
+      "seconds": 1.926,
+      "tokens": 358
+    },
+    "q061": {
+      "effort": "full",
+      "reason": "This requires understanding the nature of questions in HotpotQA, which is not directly answerable without searching.",
+      "seconds": 1.43,
+      "tokens": 338
+    },
+    "q062": {
+      "effort": "full",
+      "reason": "This question requires understanding the suggested values for IVFFlat lists and probes, which may vary based on the specific implementation and the size of the dataset. It involves looking up the recommended settings for a given number of rows.",
+      "seconds": 2.278,
+      "tokens": 376
+    },
+    "q063": {
+      "effort": "full",
+      "reason": "This question requires comparing two different index methods in pgvector, which likely involves understanding their characteristics and performance.",
+      "seconds": 1.393,
+      "tokens": 335
+    },
+    "q064": {
+      "effort": "single",
+      "reason": "These operators are used for vector similarity comparisons in pgvector, each serving a specific purpose.",
+      "seconds": 1.365,
+      "tokens": 331
+    },
+    "q065": {
+      "effort": "full",
+      "reason": "This question requires comparing ColBERT with two different types of encoders, each with distinct characteristics.",
+      "seconds": 1.479,
+      "tokens": 337
+    },
+    "q066": {
+      "effort": "full",
+      "reason": "This question requires comparing two different approaches to retrieval in generative pre-trained models.",
+      "seconds": 1.233,
+      "tokens": 337
+    },
+    "q067": {
+      "effort": "single",
+      "reason": "The question asks for a specific distinction within a technical paper.",
+      "seconds": 1.05,
+      "tokens": 330
+    },
+    "q068": {
+      "effort": "single",
+      "reason": "Both methods involve reasoning, but their approaches differ.",
+      "seconds": 0.952,
+      "tokens": 320
+    },
+    "q069": {
+      "effort": "single",
+      "reason": "These metrics are defined separately and then compared.",
+      "seconds": 0.906,
+      "tokens": 327
+    },
+    "q070": {
+      "effort": "single",
+      "reason": "These metrics are defined and compared separately.",
+      "seconds": 0.887,
+      "tokens": 321
+    },
+    "q071": {
+      "effort": "single",
+      "reason": "SPLADE and BM25 are two different ranking functions used in information retrieval, each with distinct characteristics.",
+      "seconds": 1.448,
+      "tokens": 330
+    },
+    "q072": {
+      "effort": "single",
+      "reason": "The question asks for a specific definition from a document.",
+      "seconds": 0.999,
+      "tokens": 330
+    },
+    "q073": {
+      "effort": "full",
+      "reason": "This question requires comparing two different systems, which likely involves looking up details about each system separately.",
+      "seconds": 1.278,
+      "tokens": 337
+    },
+    "q074": {
+      "effort": "full",
+      "reason": "This question requires comparing GPT-4's judgments to human preferences and identifying biases in LLM judges, which likely involves multiple aspects of the study.",
+      "seconds": 1.703,
+      "tokens": 363
+    },
+    "q075": {
+      "effort": "full",
+      "reason": "This question requires comparing two different models on the same input size, which involves understanding the characteristics of both models.",
+      "seconds": 1.429,
+      "tokens": 351
+    },
+    "q076": {
+      "effort": "full",
+      "reason": "This question requires comparing two methods and finding a specific detail about performance.",
+      "seconds": 1.094,
+      "tokens": 340
+    },
+    "q077": {
+      "effort": "full",
+      "reason": "This question asks for a distinction between two concepts within a specific domain (Ragas), which likely requires looking up definitions or explanations of each term separately.",
+      "seconds": 1.782,
+      "tokens": 343
+    },
+    "q078": {
+      "effort": "full",
+      "reason": "This requires explaining two parameters of a specific algorithm.",
+      "seconds": 0.964,
+      "tokens": 321
+    },
+    "q079": {
+      "effort": "full",
+      "reason": "This question requires comparing two methods, which involves understanding the specifics of each.",
+      "seconds": 1.18,
+      "tokens": 326
+    },
+    "q080": {
+      "effort": "full",
+      "reason": "This question requires comparing BM25 with dense retrievers on the BEIR benchmark, which involves multiple aspects and likely requires looking up specific results from different sources.",
+      "seconds": 1.831,
+      "tokens": 351
+    },
+    "q081": {
+      "effort": "full",
+      "reason": "This requires comparing two specific metrics from different models.",
+      "seconds": 0.951,
+      "tokens": 327
+    },
+    "q082": {
+      "effort": "single",
+      "reason": "This question asks for a specific parameter value in a defined method.",
+      "seconds": 1.077,
+      "tokens": 333
+    },
+    "q083": {
+      "effort": "single",
+      "reason": "This question asks about a specific technical detail in the architecture of a pgvector HNSW index.",
+      "seconds": 1.358,
+      "tokens": 336
+    },
+    "q084": {
+      "effort": "single",
+      "reason": "This is a single fact that can likely be found in the paper's results section.",
+      "seconds": 1.22,
+      "tokens": 327
+    },
+    "q085": {
+      "effort": "single",
+      "reason": "This question asks for a specific technical detail about a model.",
+      "seconds": 1.035,
+      "tokens": 332
+    },
+    "q086": {
+      "effort": "single",
+      "reason": "A specific model release date can be found in the model's documentation or announcement.",
+      "seconds": 1.198,
+      "tokens": 334
+    }
+  }
+}
