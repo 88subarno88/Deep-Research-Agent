@@ -2,16 +2,19 @@
 
 [![CI](https://github.com/88subarno88/Deep-Research-Agent/actions/workflows/ci.yml/badge.svg?branch=v2-deep-research)](https://github.com/88subarno88/Deep-Research-Agent/actions/workflows/ci.yml)
 
-A multi-agent research engine. You give it a question; it breaks the question
-into smaller sub-questions, decides what it already knows versus what it needs to
-look up, searches the web in parallel, remembers what it learns, writes a single
-answer with citations, and then **scores its own answers** against a labelled
-test set so the quality is a real measured number, not a guess.
+**A research agent that answers questions with cited reports, built and
+measured like an experiment.**
 
-The point of this project is not just "it works." The point is that it is run as
-an experiment: several retrieval strategies are each scored on the same 78
-questions ([datasheet](evals/DATASHEET.md)), and the results are compared in a
-table so you can see what each upgrade actually bought.
+It splits a question into sub-questions, checks its own memory before
+searching the web, researches the sub-questions in parallel, and writes one
+report with a citation on each claim, on a single 6 GB laptop GPU. It runs as
+an API with live progress, a web UI, and an MCP tool for Claude Code.
+
+Every change was scored on the same 78 hand-labelled questions
+([datasheet](evals/DATASHEET.md)), on a frozen corpus, by a judge model
+checked against a stronger one, with confidence intervals. So each result
+below says what a change actually bought, including the ones that bought
+nothing.
 
 ![A question in the UI: the plan, two sub-questions searched in parallel, then a cited report with its sources, time and token count](docs/demo.gif)
 
@@ -67,10 +70,10 @@ labels yet.
   retrieval and 0.74–0.78 with it.
 - **Live answers take 41 s instead of 71 s** (median of 10 questions, p90
   63 s instead of 140 s), found and fixed with per-stage tracing
-  ([details](#cost-and-latency)).
+  ([details](docs/report.md#cost-and-latency)).
 - **It runs as a service.** A FastAPI job API streams each question's progress
   as server-sent events: the plan after **4.8 s** (median), the report after
-  **44 s** (p95 90 s) ([details](#cost-and-latency)).
+  **44 s** (p95 90 s) ([details](docs/report.md#cost-and-latency)).
 - **Claude Code can use it as a tool.** An MCP server exposes `research`,
   `search_memory` and `get_sources`; a research call streams its progress to
   the host and returns the cited report ([setup](docs/mcp.md)).
@@ -83,7 +86,8 @@ labels yet.
 
 The whole pipeline runs **locally** on one 6 GB laptop GPU, so the agent costs
 nothing in API fees. [What was wrong with the old numbers](#what-was-wrong-with-the-old-numbers)
-explains why they changed.
+explains why they changed. The [technical report](docs/report.md) tells the
+story behind these results, with the limitations and engineering notes.
 
 ---
 
@@ -174,7 +178,7 @@ Run to run: each run's own mean, run by run.
   retrieval strategy.
 - **Latency.** Retrieval strategies take about 49 s per answer, against 13 s
   closed book; `rerank` took 71 s because the cross-encoder ran on the CPU. It
-  now runs on the GPU, with the same top 5 ([cost and latency](#cost-and-latency)).
+  now runs on the GPU, with the same top 5 ([cost and latency](docs/report.md#cost-and-latency)).
 
 ### Retrieval alone
 
@@ -580,6 +584,29 @@ claude-code/claude-opus-5-5` (the verdicts are in
 
 ---
 
+## Limitations
+
+The short version; the [technical report](docs/report.md#limitations) has
+the full list.
+
+- **The judges are models.** Claude Haiku is checked against Claude Opus
+  (sentence κ 0.91), not against people, and the three Claude models may
+  share blind spots. Haiku also judges its own answers in the writer
+  comparison.
+- **78 questions** give intervals about ±0.06 wide on correctness, and much
+  wider within one question type (10 unanswerable, 12 multi-hop).
+- **One frozen corpus** on RAG, retrieval and agents, built by the `hybrid`
+  agent. Results on other topics or a larger, noisier corpus may differ.
+- **Two runs or fewer per arm.** The intervals resample questions, not runs;
+  one apparently significant gain (dependency passing) turned out to be
+  run-to-run noise.
+- **The injection defences were written with the attacks in view**, and
+  their rate is for a page that reached the writer.
+- **No public demo**: no free host fits the GPU and database
+  ([why](docs/deploy.md#why-there-is-no-public-url)).
+
+---
+
 ## What was wrong with the old numbers
 
 An earlier version of this README reported that hybrid search raised
@@ -629,19 +656,33 @@ replaced.
 
 ## How the system works (the four "planes")
 
-The system is built in four parts. Think of them as four jobs.
+A question reaches the agent through the API; the agent itself is built in
+four parts. Think of them as four jobs.
 
 ```mermaid
 flowchart TB
-    Q(["User question"]) --> P
+    subgraph CLIENTS["Clients"]
+        direction LR
+        UI["Streamlit UI"]
+        MCPS["MCP server<br/>Claude Code, Cursor"]
+        CURL["curl / scripts"]
+    end
+    API["Research API (FastAPI)<br/>jobs in Postgres, progress streamed as SSE"]
+    UI --> API
+    MCPS --> API
+    CURL --> API
+    API -->|"question"| P
 
     subgraph ORCH["Orchestration plane"]
         direction TB
         P["Planner<br/>splits question into sub-questions"]
         W["Worker agents<br/>run in parallel"]
+        G["Guard<br/>passages are data: fenced, orders stripped"]
         S["Synthesizer<br/>writes the cited report"]
+        F["Link filter<br/>only the sources' URLs"]
+        V["Claim check, optional<br/>NLI adds missing citations"]
         P --> W
-        W --> S
+        W --> G --> S --> F --> V
     end
 
     subgraph MEM["Memory plane (RAG)"]
@@ -667,7 +708,8 @@ flowchart TB
     T2 --> M1
     T3 --> M1
 
-    S --> R(["Cited report"])
+    V --> R(["Cited report"])
+    R -->|"report and progress events"| API
 
     subgraph EVAL["Evaluation plane (the harness)"]
         E["generate: run the agent, save answers + cited passages<br/>judge: correctness, per-sentence faithfulness, citations<br/>compare: bootstrap CIs, paired tests"]
@@ -679,6 +721,13 @@ flowchart TB
     class ORCH,MEM,TOOL,EVAL plane
 ```
 
+**The front door.** The agent runs behind a FastAPI service
+([ADR 0005](docs/adr/0005-api-and-jobs.md)): a question becomes a job stored in
+Postgres, and its progress (the plan, each sub-question, the report) streams
+back as server-sent events. The Streamlit UI and the MCP server
+([ADR 0006](docs/adr/0006-mcp-server.md)) are both clients of that API, so
+the GPU and the job queue live in one place.
+
 **1. Orchestration plane — who does what.**
 - The **planner** turns your question into 3–6 smaller sub-questions, and notes
   which sub-questions depend on others.
@@ -688,6 +737,13 @@ flowchart TB
 - The **synthesizer** takes everything the workers found and writes one final
   report, with inline citations like `[1]`, `[2]`, and is told to only state
   facts that appear in the retrieved text.
+- A **guard** treats the retrieved text as data, not orders: each passage is
+  fenced in tags, sentences that give the reader orders are removed first, and
+  links in the report that aren't sources are removed after
+  ([injection attacks](#injection-attacks)).
+- An optional **claim check** (`VERIFY_CLAIMS=true`) reads the finished report
+  sentence by sentence with an NLI model and adds the citation a sentence was
+  missing ([details](#checking-each-claim-after-writing)).
 
 **2. Memory plane — what the system remembers (this is the RAG part).**
 - Scraped pages are split into ~500-word **chunks** (with a small overlap so a
@@ -739,8 +795,12 @@ the same chunks.
    sub-question that depends on others first rewrites its search query from
    what they found (off by default; [why](#dependency-passing)).
 5. **Synthesize.** The synthesizer writes the final cited report using only the
-   retrieved context.
-6. **Evaluate.** When run through the harness, the answer is saved, then judged.
+   retrieved context, fenced as data with any planted orders removed; links
+   that aren't sources are removed from the report.
+6. **Check claims (optional).** With `VERIFY_CLAIMS=true`, each sentence is
+   checked against the passages and a missing citation is added where one
+   entails it.
+7. **Evaluate.** When run through the harness, the answer is saved, then judged.
 
 ---
 
@@ -749,6 +809,7 @@ the same chunks.
 ```
 deep-research-agent/
 ├── README.md                  # this file
+├── CHANGELOG.md               # what each version added, changed and fixed
 ├── pyproject.toml             # dependencies, ruff and pytest config
 ├── uv.lock                    # exact pinned versions (uv sync)
 ├── requirements.txt           # the same pins exported for pip
@@ -849,7 +910,8 @@ deep-research-agent/
 │   ├── test_corpus.py         # corpus build, manifest checks, frozen runs
 │   └── integration/           # migrations, store, frozen mode, dump/restore on pgvector
 │
-├── docs/adr/                  # architecture decision records
+├── docs/adr/                  # architecture decision records (index: docs/adr/README.md)
+├── docs/report.md             # technical report: the story behind the results
 ├── docs/deploy.md             # running it yourself: compose, a server, public-demo limits
 ├── docs/record_demo.py        # records docs/demo.gif from a real run in the UI
 ├── docs/mcp.md                # the MCP server: setup for Claude Code, Claude Desktop, Cursor
@@ -1066,210 +1128,5 @@ pgvector database. They create and drop their own throwaway databases, so your
 data is never touched. CI runs both on every push and pull request.
 
 The schema changes only through numbered migrations in `src/memory/migrations/`,
-applied automatically at startup. Design decisions are recorded in `docs/adr/`.
-
----
-
-# Technical Report
-
-*What I tried, what moved the number, and what surprisingly didn't.*
-
-## The setup
-
-The benchmark asks the agent 78 hand-labelled questions about RAG, retrieval
-and agents, of four types: definitions, comparisons, multi-hop questions, and
-questions with no good answer. Four strategies answer them, three times each,
-from the same frozen corpus with the same saved plans (see
-[Methodology](#methodology)). The agent runs locally (`qwen2.5:7b` through
-Ollama on a 6 GB laptop GPU); Claude Haiku judges the answers.
-
-## What I compared
-
-1. **`closed_book`**: no retrieval at all. The model answers from what it
-   already knows. This is the floor every retrieval strategy has to beat.
-2. **`dense_only`**: plain vector (semantic) search, the 5 nearest chunks. This
-   is where most simple RAG demos stop.
-3. **`hybrid`**: vector search plus keyword search, the two ranked lists fused
-   with Reciprocal Rank Fusion. Vector search catches meaning and paraphrase;
-   keyword search catches exact terms and names.
-4. **`rerank`**: hybrid's top 20, re-scored by a cross-encoder that reads the
-   question and each chunk together, keeping the best 5. More accurate than the
-   first-pass search in principle, and slower.
-
-## What moved the number
-
-**Retrieval itself.** Going from `closed_book` to any retrieval strategy raised
-correctness by 0.22 (0.45 → 0.67), with the biggest gains on comparison and
-multi-hop questions, which need facts the model doesn't hold. It also made the
-answers checkable: 71–72% of their factual sentences are supported by the
-passages they cite, against none for closed-book answers, which cite nothing.
-
-## What surprisingly didn't
-
-**Ranking.** Hybrid search and the cross-encoder are the two upgrades usually
-recommended for RAG, and neither changed correctness or faithfulness here: all
-three ranking strategies are within 0.02 of each other, inside the run-to-run
-noise. My reading:
-
-1. **The writer is the bottleneck.** A 7B model writing from 5 passages
-   produces about the same answer whichever 5 good passages it gets; the passages
-   differ more than the answers do.
-2. **The frozen corpus is focused.** It holds only pages fetched for these
-   questions, so all three strategies find relevant chunks; there isn't a large,
-   noisy pool for a better ranker to rescue the answer from.
-3. **Required sources are crowded out at retrieval time.** For questions that
-   list required sources, a required site reaches the writer only about 27% of
-   the time, under every strategy. Long blog posts, cut into many chunks,
-   outnumber the arXiv abstracts the questions want. A better ranker reorders
-   the same candidates; it doesn't change which documents are long.
-
-The one thing reranking may have bought is **citation recall** (0.07 → 0.14):
-when a required source is in front of the writer, it gets cited more often.
-That difference isn't significant after correcting for 19 tests. It cost 23 s
-per answer with the cross-encoder on the CPU, and costs under a second on the
-GPU.
-
-**Passing findings between sub-questions.** Rewriting a dependent
-sub-question's query from its prerequisites' findings raised correctness by
-0.08, with p = 0.04, and still isn't a win: the 16 questions it can't change
-rose by more. With a sampling 7B writer and two runs per arm, an apparently
-significant +0.08 is within run-to-run noise
-([details](#dependency-passing)). The retrieval gain behind it is real but
-small.
-
-**Retrieval made unanswerable questions worse.** Without retrieval the model
-handled them well (0.92); with passages on a nearby topic in front of it, it
-answers anyway more often (0.74–0.78). Only 10 such questions, so the intervals
-are wide, but all three strategies show it.
-
-## Cost and latency
-
-The agent runs entirely on a local model, so it costs nothing in API fees. The
-price is time. In the benchmark (frozen corpus, cross-encoder on the CPU)
-answers took about 13 s closed book, 49 s with retrieval and 71 s with
-reranking. The judge, Claude Haiku, runs through a Claude Code subscription;
-judging all 936 answers took about 5 hours. Spending is optional: with Claude
-Haiku writing the report (`SYNTH_MODEL=claude-code/claude-haiku-5-5`), answers
-are more correct and arrive faster for $0.0025 each
-([who should write the answer](#who-should-write-the-answer)).
-
-Each question is traced stage by stage with OpenTelemetry spans
-(`python -m evals.timing`). The traces showed where live answers spent their
-time, and led to four changes:
-
-- **The reranker on the GPU, in half precision**: 0.12 s per 20 passages
-  instead of ~7 s on the CPU, with the same top 5 for all 254 labelled
-  sub-questions (`evals/reranker_bench.py`). The smaller `ms-marco-MiniLM-L-6-v2`
-  was faster still (0.03 s on the GPU) but measurably worse (nDCG@5 0.80
-  against 0.83).
-- **Sources searched at once**: Tavily, Wikipedia and arXiv in parallel, pages
-  scraped concurrently, and in live use at most 20 s for Wikipedia or arXiv
-  (a struggling arXiv once held a question's searches for 3.5 minutes).
-- **One 6 GB GPU shared by three models**: the embedder in half precision too,
-  and one GPU call at a time. Two at once ran out of memory beside the 7B model.
-- **The local model loaded first.** Loaded after the embedder and reranker,
-  Ollama gave it less of the GPU, and it generated about 30% slower, which
-  cancelled out the reranker's gain.
-
-Live runs, strategy `rerank`, the first 10 questions one at a time, each
-version on a fresh empty memory, run back to back. Median seconds per question;
-a stage's time is wall-clock, so work done in parallel counts once:
-
-| Stage | Before | After |
-|---|---|---|
-| plan | 5.1 | 4.7 |
-| search | 9.2 | 4.2 |
-| embed | 0.8 | 0.4 |
-| rerank | 23.0 | 0.4 |
-| grade | 6.1 | 4.4 |
-| synthesize | 25.7 | 22.3 |
-| **latency p50** | **70.6** | **41.3** |
-| **latency p90** | **139.5** | **63.2** |
-
-Scrape, chunk, store and retrieve take under 1.5 s each in both. The two runs
-did the same work: 35 and 34 sub-questions, 6 and 5 corrective retries, about
-8,100 tokens per question, and no failed search or sub-question in either (the
-timing table counts both, after earlier runs were quietly degraded by a GPU
-out-of-memory error and by an exhausted search quota). Ten questions are a small
-sample and live search times vary with the services: the rerank, search and
-embed changes are larger than that variation; the 3 s in synthesis isn't.
-
-**Through the API.** What a user of the service waits for, timed from the
-client: the first 10 questions, `hybrid`, live, one at a time, on an empty
-memory (`python -m evals.api_latency`, results in
-[evals/results/api_latency/](evals/results/api_latency/)):
-
-| Seconds | p50 | p95 |
-|---|---|---|
-| Time to first event (the plan) | 4.8 | 10.1 |
-| End-to-end, until the report | 43.6 | 90.4 |
-
-The plan arrives within about 5 s, and each sub-question is reported as it
-finishes, so most of the wait shows progress. The API adds nothing visible:
-jobs waited under 0.01 s in the queue, and the client saw each report within
-0.01 s of the server finishing it. With 10 questions, p95 is close to the
-slowest one (110 s).
-
-## Limitations (being honest)
-
-- **The judge is checked against a model, not people.** On 50 answers Claude
-  Haiku agrees closely with Claude Opus (sentence κ 0.91, correctness ρ 0.81),
-  and the agent judging itself doesn't (κ 0.64, ρ 0.42; it never flagged a bad
-  citation). All three Claude models are one family and may share blind spots;
-  human labels would settle it. Comparisons between strategies are fair (same
-  judge).
-- **Retrieval relevance is a model's judgment too.** Haiku graded the pooled
-  chunks and Sonnet agrees with it (κ 0.76); no chunk was graded by a person.
-  Only chunks some strategy ranked in its top 10 are graded, so a new strategy
-  needs pooling and labelling before its retrieval scores mean anything.
-- **78 questions** give confidence intervals about ±0.06 wide on correctness,
-  and much wider for one question type (10 unanswerable, 12 multi-hop). Small
-  differences can't be detected.
-- **One writer model.** A stronger writer might use better-ranked passages
-  better; these results say little about ranking with a frontier model.
-- **The corpus was built by the `hybrid` agent.** Its pages were fetched for the
-  sub-questions `hybrid` searched for. That decides which pages exist, not how
-  they rank, but it is a reason to rebuild the corpus with another strategy
-  before reading a small `hybrid` advantage into anything.
-- **Two runs per arm average out the writer's randomness less than the
-  intervals assume.** They resample questions, not runs. The dependency-passing
-  comparison shows the cost: a +0.08 correctness gain with p = 0.04 that a
-  placebo split puts down to chance. Comparisons between arms of two runs need
-  a check like that before they are believed.
-- **Citation recall is matched by site**, not by page: citing any arXiv paper
-  counts for a required arXiv paper.
-
-## Engineering notes
-
-A few things that were real work beyond the core RAG logic:
-
-- **A frozen corpus with saved plans**, checked by fingerprint before every run,
-  so a benchmark run never touches the web and two strategies see exactly the
-  same chunks ([ADR 0002](docs/adr/0002-frozen-corpus-and-plans.md)).
-- **Two-stage evaluation**: the agent's answers are saved with the passages
-  behind every citation number, then judged separately, so a new judge costs
-  minutes, not a rerun of the agent ([ADR 0001](docs/adr/0001-two-stage-eval.md)).
-- **Failing loudly instead of silently.** The old code degraded quietly: a
-  reranker that didn't load meant hybrid's order, a lost LLM server meant an
-  "error" answer that the judge scored. Now the reranker loads once at startup
-  or the run fails, and a lost server stops the run, which `--resume`
-  continues.
-- **Graceful degradation where it belongs**: in live use, a blocked scrape or
-  an exhausted search quota falls back to other sources instead of failing the
-  question.
-- **Local-inference tuning**: fitting a 7B model with a 12k context, the
-  embedder and the reranker on one 6 GB GPU (half precision, one call at a
-  time, the LLM loaded first), and turning off a RAM prompt cache that grew
-  until the kernel killed Ollama.
-- **Measuring speed without fooling yourself**: per-stage traces; before and
-  after run back to back on fresh memory; and failed sub-questions and failed
-  searches counted next to the timings, because twice a run that looked
-  valid had quietly done different work.
-
-## Conclusion
-
-On this benchmark, **retrieval is worth 0.22 in correctness and makes answers
-checkable, while the choice between vector, hybrid and reranked retrieval makes
-no measurable difference** to answer quality. The previous version of this
-README said the opposite about hybrid search. Under controlled conditions that
-result went away, and finding that out is the point of building the harness.
+applied automatically at startup. Design decisions are recorded in
+[docs/adr/](docs/adr/README.md); [CHANGELOG.md](CHANGELOG.md) lists each version.
