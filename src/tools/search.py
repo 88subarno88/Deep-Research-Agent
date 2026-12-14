@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 import httpx
+from bs4 import BeautifulSoup
 
 from src.config import settings
 
@@ -53,6 +54,10 @@ class _Throttle:
 
 
 _arxiv_throttle = _Throttle(lambda: ARXIV_MIN_INTERVAL_SEC)
+# A paper's full text is a page on arxiv.org, whose robots.txt allows /html
+# but asks for 15 s between requests.
+ARXIV_PAGE_INTERVAL_SEC = 15.0
+_arxiv_page_throttle = _Throttle(lambda: ARXIV_PAGE_INTERVAL_SEC)
 
 
 @dataclass
@@ -217,3 +222,49 @@ async def _arxiv_get(client: httpx.AsyncClient, params: dict) -> httpx.Response:
         retry_after = r.headers.get("Retry-After", "")
         await _sleep(min(float(retry_after), 60.0) if retry_after.isdigit() else delay)
     raise AssertionError("unreachable")
+
+
+def arxiv_html_url(abs_url: str) -> str | None:
+    """The full-text HTML page of an arXiv abstract URL, or None for other URLs."""
+    match = re.search(r"arxiv\.org/abs/([^?#]+)$", abs_url)
+    return f"https://arxiv.org/html/{match.group(1)}" if match else None
+
+
+# Parts of an arXiv HTML paper that aren't its text.
+_ARXIV_SKIP = ".ltx_bibliography, .ltx_authors, .ltx_TOC, .ltx_page_footer, nav, script, style"
+_ARXIV_BLOCKS = ("h1", "h2", "h3", "h4", "h5", "h6", "p", "figcaption")
+
+
+def parse_arxiv_html(html: str) -> str | None:
+    """The paper's text, one paragraph per block, without references; None if
+    the page isn't a paper. Formulas are kept as their LaTeX source."""
+    soup = BeautifulSoup(html, "html.parser")
+    article = soup.find("article", class_="ltx_document")
+    if article is None:
+        return None
+    for tag in article.select(_ARXIV_SKIP):
+        tag.decompose()
+    for math in article.find_all("math"):
+        math.replace_with(math.get("alttext", ""))
+    blocks = []
+    for tag in article.find_all(_ARXIV_BLOCKS):
+        text = " ".join(tag.get_text(" ", strip=True).split())
+        if text:
+            blocks.append(text)
+    return "\n\n".join(blocks) or None
+
+
+async def arxiv_full_text(abs_url: str, timeout: float = 30.0) -> str | None:
+    """A paper's full text from its HTML page on arxiv.org, or None if it has
+    none (older papers, failed conversions) or the fetch fails."""
+    url = arxiv_html_url(abs_url)
+    if url is None:
+        return None
+    headers = {"User-Agent": _USER_AGENT}
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+        await _arxiv_page_throttle.wait()
+        r = await client.get(url)
+    # A paper without an HTML version redirects to its abstract page.
+    if r.status_code != 200 or "/html/" not in str(r.url):
+        return None
+    return parse_arxiv_html(r.text)

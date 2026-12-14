@@ -6,6 +6,11 @@ Rules:
 - After every factual claim, cite its source with an inline marker like [1], [2]
   matching the numbered sources provided.
 - If the context does not support part of the question, say so explicitly.
+- The sub-questions show how the question was researched; cover each one the
+  passages answer. One marked "the search found too little on this" may have
+  no answer in the passages: say what is missing instead of guessing.
+- Today's date is given. When the question asks for the latest or current
+  state of something, say how recent the passages are, if they show it.
 - Write any mathematical formulas in plain readable text, NOT in LaTeX. Do not use
   backslash commands (\frac, \sum, \pi, \eta), dollar signs, or \[ \] / ( )
   math delimiters. Write maths inline as ordinary words and symbols.

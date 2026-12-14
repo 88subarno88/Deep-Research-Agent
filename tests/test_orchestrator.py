@@ -10,6 +10,7 @@ from evals.generate import output_row
 from src import orchestrator as orchestrator_module
 from src.agents.planner import Plan
 from src.agents.worker import WorkerResult
+from src.config import settings
 from src.memory.retrieval import Retriever
 from src.memory.store import Retrieved
 from src.observability import BudgetExceeded
@@ -133,9 +134,19 @@ async def test_a_dependency_cycle_still_runs_everything(scripted, fake_store, fa
 # ---- strategies ----
 
 
-def test_default_strategy_is_hybrid(fake_store, fake_embedder):
+def test_the_defaults_check_claims_with_hybrid():
+    # The claim check raised faithfulness (README); conftest turns it off for
+    # the tests. rerank doesn't fit beside it on a 6 GB GPU.
+    from src.config import Settings
+
+    assert Settings.model_fields["default_strategy"].default == "hybrid"
+    assert Settings.model_fields["verify_claims"].default is True
+
+
+def test_the_default_strategy_is_a_setting(fake_store, fake_embedder, monkeypatch):
+    monkeypatch.setattr(settings, "default_strategy", "dense_only")
     orch = Orchestrator(fake_store, embedder=fake_embedder, llm=FakeLLM("x"))
-    assert orch.strategy == "hybrid"
+    assert orch.strategy == "dense_only"
 
 
 @pytest.mark.parametrize("name", ["baseline", "bm25", "", "Hybrid"])

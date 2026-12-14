@@ -1,6 +1,6 @@
 """
 Verifier: checks each sentence of a written report against its sources with
-an NLI cross-encoder, and repairs citations (VERIFY_CLAIMS, off by default).
+an NLI cross-encoder, and repairs citations (VERIFY_CLAIMS, on by default).
 
 For each sentence of the report (the units the faithfulness judge scores,
 src/claims.py):

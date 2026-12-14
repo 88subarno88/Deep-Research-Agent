@@ -10,7 +10,15 @@ os.environ["DRA_ENV_FILE"] = ""
 
 import pytest  # noqa: E402
 
+from src.config import settings  # noqa: E402
 from tests.fakes import FakeEmbedder, FakeStore  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_model_downloads(monkeypatch):
+    """The claim check is on by default, and loads an NLI model that tests
+    can't download. A test that wants it sets it."""
+    monkeypatch.setattr(settings, "verify_claims", False)
 
 
 @pytest.fixture

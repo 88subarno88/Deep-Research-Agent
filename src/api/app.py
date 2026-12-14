@@ -41,7 +41,7 @@ from src.config import settings
 from src.memory.retrieval import RETRIEVAL_STRATEGIES
 from src.memory.store import MemoryStore, Retrieved
 from src.memory.store import store as default_store
-from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, TERMINAL_EVENTS, Orchestrator
+from src.orchestrator import STRATEGIES, TERMINAL_EVENTS, Orchestrator
 
 log = logging.getLogger(__name__)
 
@@ -102,9 +102,9 @@ async def default_services() -> Services:
     async def warm_up() -> None:
         # Load the default strategy's models now, so the first job doesn't wait.
         try:
-            await orchestrators.get(DEFAULT_STRATEGY)
+            await orchestrators.get(default_strategy())
         except Exception:  # noqa: BLE001 - the first job will retry and report it
-            log.exception("warming up the %s orchestrator failed", DEFAULT_STRATEGY)
+            log.exception("warming up the %s orchestrator failed", default_strategy())
 
     warming = asyncio.create_task(warm_up())
 
@@ -132,8 +132,9 @@ def offered_strategies() -> list[str]:
 
 
 def default_strategy() -> str:
+    """DEFAULT_STRATEGY if this API offers it, else the first strategy it offers."""
     offered = offered_strategies()
-    return DEFAULT_STRATEGY if DEFAULT_STRATEGY in offered else offered[0]
+    return settings.default_strategy if settings.default_strategy in offered else offered[0]
 
 
 def retrieval_strategies() -> list[str]:

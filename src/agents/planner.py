@@ -40,7 +40,9 @@ async def plan_query(query: str, llm: LLMClient, cost: CostTracker) -> Plan:
     A reply that doesn't validate continues the run with one sub-question, the
     original question, and logs a warning. Budget errors still propagate.
     """
-    system = _PROMPT.replace("{max_subquestions}", str(settings.max_subquestions))
+    system = _PROMPT.replace("{max_subquestions}", str(settings.max_subquestions)).replace(
+        "{today}", settings.today_iso()
+    )
     try:
         plan = await llm.generate_structured(
             f"Research question: {query}", Plan, system=system, cost=cost

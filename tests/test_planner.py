@@ -68,3 +68,15 @@ async def test_caps_count_and_drops_bad_dependencies(monkeypatch):
 async def test_budget_errors_are_not_swallowed():
     with pytest.raises(BudgetExceeded):
         await plan_query(QUESTION, FakeLLM(GOOD), CostTracker(max_tokens=1))
+
+
+async def test_the_prompt_gives_the_limit_and_the_date(monkeypatch):
+    # Regression: the prompt asked for "3 to 6" sub-questions whatever
+    # MAX_SUBQUESTIONS was, and no agent was told the date.
+    monkeypatch.setattr(settings, "max_subquestions", 4)
+    monkeypatch.setattr(settings, "today", "2026-01-02")
+    llm = FakeLLM(GOOD)
+    await plan_query(QUESTION, llm, CostTracker())
+    system = llm.calls[0]["system"]
+    assert "at most 4" in system and "2026-01-02" in system
+    assert "{" + "max_subquestions}" not in system and "3 to 6" not in system

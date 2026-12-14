@@ -6,6 +6,7 @@ file but every field has a default so the app still imports without one.
 """
 
 import os
+from datetime import date
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -98,6 +99,26 @@ class Settings(BaseSettings):
     # graded "answers it" from the rest (Youden's J), so it stays. The
     # separation is weak (AUC 0.64).
     memory_hit_threshold: float = 0.78
+    # Memory answers a sub-question only from pages fetched within this many
+    # days, before the current question started, and only if the grader
+    # finds them sufficient. In 11 live runs, 133 of 212 dependent
+    # sub-questions skipped the web, against 5 of 157 independent ones, which
+    # run first, before their question has stored anything; and old pages
+    # could answer a "latest ..." question.
+    memory_max_age_days: float = 7.0
+
+    # The date the agents are told is today (YYYY-MM-DD); empty: the system
+    # date. A benchmark on a frozen corpus sets the corpus's build date, so
+    # its prompts don't change from one day to the next.
+    today: str = ""
+
+    # The strategy used when none is named (API, CLI, evals). rerank ranks
+    # best (recall@5 0.75 against 0.61 for hybrid), for ~0.1 s a search on
+    # the GPU, but answer correctness didn't move. On a 6 GB card the
+    # reranker and the claim check's NLI model don't both fit beside
+    # qwen2.5:7b, and the claim check's gain shows in the answers, so it gets
+    # the room. With a larger GPU, set rerank.
+    default_strategy: str = "hybrid"
 
     max_subquestions: int = 6
     max_corrective_retries: int = 1
@@ -111,7 +132,10 @@ class Settings(BaseSettings):
     # nothing is deleted. Measured on the S17 runs against the Haiku judge:
     # "entailed" is right 99% of the time, but NLI also misses ~45% of the
     # claims the judge accepts, so "not entailed" can't justify removing one.
-    verify_claims: bool = False
+    # On by default: it raised the local 7B's faithfulness from 0.74 to 0.87
+    # for about 1 s an answer on the GPU. On the CPU it takes a median of
+    # 52 s an answer (p90 79 s, 20 saved answers); the Docker image turns it off.
+    verify_claims: bool = True
     nli_model: str = "cross-encoder/nli-deberta-v3-base"
     # Like the reranker: "auto" is the GPU (half precision) when there is one.
     nli_device: str = "auto"
@@ -176,6 +200,10 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3000"
+
+    def today_iso(self) -> str:
+        """The date the agents are told is today: TODAY, else the system date."""
+        return self.today or date.today().isoformat()
 
     @property
     def gemini_key_list(self) -> list[str]:

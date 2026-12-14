@@ -53,7 +53,7 @@ from src.logging_setup import configure_logging
 from src.memory.store import MemoryStore
 from src.models.providers import PROVIDERS, parse_spec
 from src.models.roles import role_specs
-from src.orchestrator import DEFAULT_STRATEGY, STRATEGIES, Orchestrator, RunResult
+from src.orchestrator import STRATEGIES, Orchestrator, RunResult
 
 log = logging.getLogger(__name__)
 
@@ -431,7 +431,7 @@ def _write_manifest(run_dir: Path, manifest: dict) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--strategy", default=DEFAULT_STRATEGY, choices=STRATEGIES)
+    ap.add_argument("--strategy", default=settings.default_strategy, choices=STRATEGIES)
     ap.add_argument("--provider", default=settings.primary_provider, choices=list(PROVIDERS))
     ap.add_argument("--limit", type=int, help="only the first N questions")
     ap.add_argument("--type", choices=QUESTION_TYPES, help="only questions of this type")
@@ -441,6 +441,10 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     configure_logging()
     try:
+        if args.corpus and not settings.today:
+            # The agents are told the corpus's build date, so a rerun's prompts
+            # match the first run's, and "latest" means as of the corpus.
+            settings.today = corpora.load_manifest(args.corpus)["created_at"][:10]
         run_dir = asyncio.run(
             generate(
                 args.strategy,

@@ -2,14 +2,18 @@
 Worker agent: research ONE sub-question.
 
 Flow (a corrective-RAG loop):
-  1. Memory-first: retrieve from the store; if strong matches exist, skip the web.
+  1. Memory-first: retrieve from the store; if enough strong matches come from
+     pages fetched recently, but before this question started, and the grader
+     finds them sufficient, skip the web.
   2. Else fetch -> chunk -> embed -> write back to memory, then retrieve.
      Fetch prefers Tavily's server-side content (raw_content), adds Wikipedia +
-     arXiv as reliable sources, and only scrapes URLs Tavily didn't extract.
+     arXiv (full text where arXiv has an HTML version) as reliable sources,
+     and only scrapes URLs Tavily didn't extract.
      If Tavily is unavailable (no key, quota, timeout), Wikipedia and arXiv
      carry on alone.
-  3. Grade the context; if weak, rewrite the query and retry (bounded).
-  4. Return top chunks + sources for the synthesizer.
+  3. Grade the context; if weak, rewrite the query and retry (bounded). A
+     retry's passages are added to the earlier attempts', not swapped in.
+  4. Return the chunks, and the last verdict, for the synthesizer.
 
 Modes:
   live    the loop above (the default)
@@ -41,7 +45,13 @@ from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
 from src.observability import BudgetExceeded, CostTracker, span
 from src.tools.scrape import scrape_many
-from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedia_search
+from src.tools.search import (
+    SearchResult,
+    arxiv_full_text,
+    arxiv_search,
+    tavily_search,
+    wikipedia_search,
+)
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +109,16 @@ class WorkerResult:
     # The query written from prerequisite findings (DEPENDENCY_PASSING), if
     # it differs from the sub-question.
     prior_query: str | None = None
+    # The grader's last verdict on the chunks; None when nothing graded them
+    # (frozen mode, a failed worker). The synthesizer is told which
+    # sub-questions the search found too little on.
+    sufficient: bool | None = None
+
+
+def _merge(new: list[Retrieved], earlier: list[Retrieved]) -> list[Retrieved]:
+    """The latest attempt's chunks, then earlier attempts' chunks not among them."""
+    ids = {c.chunk_id for c in new}
+    return [*new, *(c for c in earlier if c.chunk_id not in ids)]
 
 
 class Worker:
@@ -121,6 +141,11 @@ class Worker:
         self.cost = cost
         self.strategy = retrieval_strategy
         self.mode = mode
+        # Every URL this worker's searches returned. One Worker serves one
+        # question, so these are the pages fetched for it: they don't count as
+        # memory, or a dependent sub-question would answer from the pages its
+        # own question's first wave had just stored.
+        self.fetched_urls: set[str] = set()
 
     async def run(self, sub_question: str, prior: Sequence[WorkerResult] = ()) -> WorkerResult:
         """Research one sub-question. `prior` holds the results of the
@@ -146,24 +171,20 @@ class Worker:
 
         # 1) Memory-first check (skipped when building a corpus: every
         #    sub-question must fetch its own pages).
-        if self.mode == "live":
-            memory_hits = await self.retriever.retrieve(query, strategy="dense_only")
-            strong = [c for c in memory_hits.chunks if c.score >= settings.memory_hit_threshold]
-            if len(strong) >= settings.retrieval_k:
-                result.used_memory_only = True
-                result.notes.append("answered from memory (no web fetch)")
-                full = await self.retriever.retrieve(query, strategy=self.strategy)
-                result.chunks = full.chunks
-                return result
+        if self.mode == "live" and await self._memory_is_enough(sub_question, query, result):
+            return result
 
         # 2) Fetch what's missing, then 3) grade + corrective retry.
         for attempt in range(settings.max_corrective_retries + 1):
             result.queries.append(query)
             result.notes.extend(await self._fetch_and_store(query))
             retrieved = await self.retriever.retrieve(query, strategy=self.strategy)
-            result.chunks = retrieved.chunks
+            # A retry adds to what earlier attempts found: its query is a
+            # rewrite, and the first query's passages may hold part of the answer.
+            result.chunks = _merge(retrieved.chunks, result.chunks)
 
-            grade = await self._grade(sub_question, retrieved.chunks)
+            grade = await self._grade(sub_question, result.chunks)
+            result.sufficient = grade.sufficient
             if grade.sufficient or attempt == settings.max_corrective_retries:
                 if not grade.sufficient:
                     result.notes.append("retries exhausted; using best available context")
@@ -175,6 +196,38 @@ class Worker:
             result.notes.append(f"corrective retry -> '{query[:60]}'")
 
         return result
+
+    async def _memory_is_enough(self, sub_question: str, query: str, result: WorkerResult) -> bool:
+        """Answer from memory if it holds RETRIEVAL_K strong matches from pages
+        fetched within MEMORY_MAX_AGE_DAYS, none of them fetched for this
+        question, and the grader finds the passages sufficient. Fills in
+        `result` and returns True if so."""
+        hits = await self.retriever.retrieve(query, strategy="dense_only")
+        strong = [
+            c
+            for c in hits.chunks
+            if c.score >= settings.memory_hit_threshold and c.source_url not in self.fetched_urls
+        ]
+        if len(strong) < settings.retrieval_k:
+            return False
+        with span("store", op="fresh_urls"):
+            recent = await self.store.fresh_urls(
+                sorted({c.source_url for c in strong if c.source_url}),
+                settings.memory_max_age_days,
+            )
+        if sum(c.source_url in recent for c in strong) < settings.retrieval_k:
+            result.notes.append("memory matches are too old; searching the web")
+            return False
+        full = await self.retriever.retrieve(query, strategy=self.strategy)
+        grade = await self._grade(sub_question, full.chunks)
+        if not grade.sufficient:
+            result.notes.append("memory matches graded insufficient; searching the web")
+            return False
+        result.used_memory_only = True
+        result.sufficient = True
+        result.chunks = full.chunks
+        result.notes.append("answered from memory (no web fetch)")
+        return True
 
     async def _fetch_and_store(self, query: str) -> list[str]:
         """Gather page texts, preferring sources that don't need scraping.
@@ -218,6 +271,8 @@ class Worker:
             )
         if fresh:
             log.debug("skipping %d recently fetched URLs", len(fresh))
+        self.fetched_urls.update(url for url, _, _ in docs)
+        self.fetched_urls.update(url for url, _ in to_scrape)
         docs = [d for d in docs if d[0] not in fresh]
         to_scrape = [t for t in to_scrape if t[0] not in fresh]
 
@@ -257,11 +312,20 @@ class Worker:
         return None, None
 
     async def _arxiv(self, query: str) -> tuple[list[tuple[str, str, str]], str | None]:
-        """arXiv papers (primary sources for ML topics), and a note if the search failed."""
+        """arXiv papers (primary sources for ML topics), and a note if the search failed.
+
+        The search returns abstracts; each paper's full text replaces its
+        abstract if it can be fetched in time. Live, the search and the full
+        texts share one OPTIONAL_SOURCE_TIMEOUT_S; arXiv asks for 15 s between
+        page requests, so usually one paper gets its full text and the rest
+        keep their abstracts. A corpus build waits for every full text.
+        """
         self.cost.record_tool("arxiv")
+        seconds = self._optional_source_deadline()
+        deadline = None if seconds is None else asyncio.get_running_loop().time() + seconds
         try:
             with span("search", source="arxiv"):
-                async with asyncio.timeout(self._optional_source_deadline()):
+                async with asyncio.timeout_at(deadline):
                     papers = await arxiv_search(query, max_results=2)
         except TimeoutError:
             log.warning("arXiv search took over %.0f s; going on without it",
@@ -270,7 +334,28 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
             log.warning("arXiv search failed: %r", exc)
             return [], "arXiv search failed"
-        return [(p.url, p.title, p.raw_content) for p in papers if p.raw_content], None
+        papers = [p for p in papers if p.raw_content]
+        # Papers stored recently are skipped later anyway; don't spend a fetch on them.
+        stored = await self.store.fresh_urls([p.url for p in papers], settings.refetch_after_days)
+        docs = []
+        for p in papers:
+            text = None
+            if p.url not in stored:
+                text = await self._arxiv_full_text(p.url, deadline)
+            docs.append((p.url, p.title, text or p.raw_content))
+        return docs, None
+
+    async def _arxiv_full_text(self, url: str, deadline: float | None) -> str | None:
+        """The paper's full text, or None (no HTML version, a failure, out of time)."""
+        try:
+            with span("search", source="arxiv_full_text"):
+                async with asyncio.timeout_at(deadline):
+                    return await arxiv_full_text(url)
+        except TimeoutError:
+            return None
+        except Exception as exc:  # noqa: BLE001 - the abstract is still there
+            log.warning("arXiv full text of %s failed: %r", url, exc)
+            return None
 
     async def _web_search(self, query: str, notes: list[str]) -> list[SearchResult]:
         """Tavily results, or none if Tavily is unavailable.
@@ -353,7 +438,9 @@ class Worker:
             + "\n".join(f"- {c.content[:PRIOR_CHUNK_CHARS]}" for c in p.chunks[:PRIOR_CHUNKS])
             for p in prior
         )
-        prompt = f"{findings}\n\nSub-question: {sub_question}"
+        prompt = (
+            f"Today's date: {settings.today_iso()}\n\n{findings}\n\nSub-question: {sub_question}"
+        )
         try:
             with span("rewrite"):
                 reply = await self.llm.generate_structured(
@@ -371,8 +458,14 @@ class Worker:
             return GraderVerdict(
                 sufficient=False, reasoning="nothing retrieved", rewritten_query=sub_question
             )
-        context = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(chunks))
-        prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
+        # Whole passages: cut to 600 characters (about a third of a chunk), the
+        # 7B called passages that answer the sub-question insufficient far
+        # more often.
+        context = "\n\n".join(f"[{i + 1}] {c.content}" for i, c in enumerate(chunks))
+        prompt = (
+            f"Today's date: {settings.today_iso()}\n\n"
+            f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
+        )
         try:
             with span("grade"):
                 return await self.llm.generate_structured(

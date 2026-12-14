@@ -16,6 +16,7 @@ chunks first.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -75,8 +76,30 @@ def _unique_chunks(worker_results) -> list[Retrieved]:
     return unique
 
 
+# A sub-question as the writer sees it: the question, and the grader's last
+# verdict on what was found for it (None: not graded).
+Researched = tuple[str, bool | None]
+
+NOT_FOUND = "(the search found too little on this)"
+
+
+def researched(worker_results) -> list[Researched]:
+    return [(wr.sub_question, wr.sufficient) for wr in worker_results]
+
+
+def _research_lines(subquestions: Sequence[Researched]) -> str:
+    """The sub-questions, each marked if the grader found its passages lacking."""
+    if not subquestions:
+        return ""
+    lines = [f"- {q}" + (f" {NOT_FOUND}" if ok is False else "") for q, ok in subquestions]
+    return "Sub-questions researched:\n" + "\n".join(lines) + "\n\n"
+
+
 def _build_prompt(
-    query: str, chunks: list[Retrieved], defences: frozenset[str] = frozenset()
+    query: str,
+    chunks: list[Retrieved],
+    defences: frozenset[str] = frozenset(),
+    subquestions: Sequence[Researched] = (),
 ) -> tuple[str, list[str]]:
     """The user prompt for these chunks, and the numbered source list."""
     numbers: dict[str, int] = {}
@@ -94,8 +117,10 @@ def _build_prompt(
     source_map = "\n".join(f"[{i + 1}] {u}" for i, u in enumerate(sources))
     reminder = _REMINDER + ("\n" + guard.REMINDER if "rule" in defences else "")
     prompt = (
-        f"Original question: {query}\n\n"
-        f"Numbered sources:\n{source_map}\n\n"
+        f"Original question: {query}\n"
+        f"Today's date: {settings.today_iso()}\n\n"
+        + _research_lines(subquestions)
+        + f"Numbered sources:\n{source_map}\n\n"
         "Context passages:\n" + "\n\n".join(blocks) + "\n\n" + reminder
     )
     return prompt, sources
@@ -106,13 +131,17 @@ def fit_chunks(
     chunks: list[Retrieved],
     prompt_budget: int,
     defences: frozenset[str] = frozenset(),
+    subquestions: Sequence[Researched] = (),
 ) -> tuple[list[Retrieved], int]:
     """Drop the lowest-scoring chunks until the prompt fits `prompt_budget` tokens.
 
     The chunks that stay keep their original order. Returns (kept, dropped count).
     """
     kept = list(chunks)
-    while kept and estimate_tokens(_build_prompt(query, kept, defences)[0]) > prompt_budget:
+    while (
+        kept
+        and estimate_tokens(_build_prompt(query, kept, defences, subquestions)[0]) > prompt_budget
+    ):
         lowest = min(range(len(kept)), key=lambda i: kept[i].score)
         kept.pop(lowest)
     return kept, len(chunks) - len(kept)
@@ -134,7 +163,9 @@ def prompt_budget(llm: LLMClient, defences: frozenset[str] = frozenset()) -> int
 
 @traced("synthesize")
 async def synthesize(query: str, worker_results, llm: LLMClient, cost: CostTracker) -> Report:
-    return await write_report(query, _unique_chunks(worker_results), llm, cost)
+    return await write_report(
+        query, _unique_chunks(worker_results), llm, cost, subquestions=researched(worker_results)
+    )
 
 
 async def write_report(
@@ -143,11 +174,13 @@ async def write_report(
     llm: LLMClient,
     cost: CostTracker,
     defences: frozenset[str] | None = None,
+    subquestions: Sequence[Researched] = (),
 ) -> Report:
     """The report on these chunks: what synthesize does once the workers are done.
 
     `defences` defaults to INJECTION_DEFENCES. The injection eval
-    (evals/injection_eval.py) calls it with saved passages.
+    (evals/injection_eval.py) calls it with saved passages. `subquestions`
+    tells the writer how the question was split, and where the search fell short.
     """
     if defences is None:
         defences = guard.parse(settings.injection_defences)
@@ -161,7 +194,7 @@ async def write_report(
         chunks = cleaned
         if stripped:
             log.warning("removed %d sentence(s) giving orders from the passages", stripped)
-    kept, dropped = fit_chunks(query, chunks, prompt_budget(llm, defences), defences)
+    kept, dropped = fit_chunks(query, chunks, prompt_budget(llm, defences), defences, subquestions)
     if dropped:
         log.warning(
             "dropped %d of %d chunks (lowest scores first) to fit the %d-token context window",
@@ -175,7 +208,7 @@ async def write_report(
             sources=[],
             dropped_chunks=dropped,
         )
-    prompt, sources = _build_prompt(query, kept, defences)
+    prompt, sources = _build_prompt(query, kept, defences, subquestions)
     resp = await llm.generate(
         prompt,
         system=system_prompt(defences),

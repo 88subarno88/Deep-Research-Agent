@@ -7,9 +7,10 @@
 #
 # Torch is its CPU-only build (`+cpu`, from PyTorch's index, which uv's
 # --extra-index-url puts first): the locked one is the CUDA build, several GB
-# larger, and a container host has no GPU. With `hybrid` (the default) the
-# only model in the container is the small embedder; the LLM is Ollama or a
-# cloud API. Everything else is installed at the versions in uv.lock.
+# larger, and a container host has no GPU. So the image uses `hybrid` with the
+# claim check off: the reranker and the NLI model are slow on a CPU, and the
+# only model in the container is the small embedder. The LLM is
+# Ollama or a cloud API. Everything else is installed at the versions in uv.lock.
 
 ARG PYTHON_VERSION=3.12
 ARG UV_VERSION=0.13.12
@@ -57,7 +58,9 @@ ENV PATH=/venv/bin:$PATH \
     HF_HOME=/opt/hf \
     API_HOST=0.0.0.0 \
     EMBEDDING_DEVICE=cpu \
-    RERANKER_DEVICE=cpu
+    RERANKER_DEVICE=cpu \
+    DEFAULT_STRATEGY=hybrid \
+    VERIFY_CLAIMS=false
 USER app
 EXPOSE 8000 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

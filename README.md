@@ -204,9 +204,16 @@ BEIR; MRR looks at the top 10; nDCG@5 uses the 0–2 grades.
   three metrics (paired bootstrap, p = 0.009 after Holm correction over nine
   tests, the smallest 1,000 resamples can show), and by most on the 12
   multi-hop questions (nDCG@5 0.85 against 0.62 for `dense_only`).
-- **Hybrid isn't better than dense.** It is slightly lower on every metric
-  (recall@5 −0.03, CI [−0.07, +0.00]), though no difference is significant.
-  Adding full-text search's chunks through RRF doesn't help on this corpus.
+- **Hybrid isn't better than dense, and its keyword search is why.** It is
+  slightly lower on every metric (recall@5 −0.03, CI [−0.07, +0.00]), though
+  no difference is significant. The keyword side uses Postgres's
+  `websearch_to_tsquery`, which requires every word of the sub-question to
+  match. So 84 of the 254 sub-questions get no keyword results, and for all 84
+  hybrid returns exactly dense's top 5. When the keyword side does match 20 or
+  more chunks (67 labelled sub-questions), it pulls recall@5 down from 0.77
+  (`dense_only`) to 0.67. Matching any word instead looked like a small gain
+  at best; telling would take labels for the chunks it newly brings up, so
+  the keyword side is unchanged.
 - **The labels hold up against a second model.** Claude Sonnet 5.5 graded a
   random 20% of the sub-questions independently: 80% of grades match (κ 0.76
   on relevant or not), and under its labels the strategies rank the same way.
@@ -215,7 +222,8 @@ BEIR; MRR looks at the top 10; nDCG@5 uses the 0–2 grades.
   labels, 0.78 is the score that best separates answering chunks from the rest
   (Youden's J), so it stays. But dense similarity separates them weakly
   (AUC 0.64): when the rule fires, about 65% of the top 5 answer the
-  sub-question.
+  sub-question. That is one reason memory hits are now also graded
+  ([below](#changes-after-v110)).
 
 `python -m evals.retrieval_eval report` recomputes the table from the saved
 rankings and labels in seconds ([evals/labels/retrieval/](evals/labels/retrieval/)).
@@ -405,7 +413,8 @@ it is wrong. It flags 43% of Haiku's sentences and 44% of Sonnet's, whose
 answers the judge scores 0.85 and 0.95 faithful. The flag tells a reader
 where to check, not what to ignore.
 
-The verifier is off by default; turn it on with `VERIFY_CLAIMS=true`.
+The verifier is on by default since these results; turn it off with
+`VERIFY_CLAIMS=false` (the Docker image does, as it has no GPU).
 `python -m evals.verify_eval` recomputes the tables; the judged replays are in
 [evals/results/verify/](evals/results/verify/).
 
@@ -583,6 +592,54 @@ claude-code/claude-opus-5-5` (the verdicts are in
   will differ.
 
 ---
+
+## Changes after v1.1.0
+
+A review of the code against these results found the live agent working
+against its own measurements. What changed:
+
+- **Memory no longer short-cuts dependent sub-questions.** In 11 live runs,
+  133 of 212 dependent sub-questions skipped the web, against 5 of 157
+  independent ones, which run first: most likely the first wave stored its
+  pages, and the second found them and counted them as memory. Memory hits never went through the grader, and
+  had no age limit, so an old page could answer a "latest…" question. Now
+  pages fetched for the current question don't count as memory, pages must be
+  at most `MEMORY_MAX_AGE_DAYS` (7) old, and the grader checks memory hits too.
+- **The grader reads whole passages.** It saw the first 600 characters of
+  each, about a third of the text. On 80 labelled sub-questions, where at
+  least 3 of the 5 passages answer, the local 7B called them insufficient
+  25 of 51 times with the passages cut and 14 of 51 with them whole; where
+  none answers, 6 of 8 either way. Whole passages cost about 0.8 s more per
+  grade.
+- **Retries keep what the first attempt found.** In the 11 live runs, 98 of
+  111 retried sub-questions still failed grading, and the retry's passages
+  replaced the first attempt's. Now they are merged, and the writer is told
+  which sub-questions the search found too little on.
+- **The prompts carry more context.** The writer sees the sub-questions; every
+  agent is told today's date (a benchmark on a frozen corpus gives the
+  corpus's build date); the planner asks for only as many sub-questions as
+  the question needs, up to `MAX_SUBQUESTIONS`, which its prompt never showed.
+- **arXiv papers are read in full.** The arXiv search gave abstracts only:
+  435 of corpus v1's 468 arXiv documents, which fill 3 of 1,270 top-5 slots
+  under `rerank`, while the 33 full texts that came through Tavily fill 34.
+  Now a paper's HTML full text replaces its abstract where arXiv has one.
+  arXiv asks for 15 s between page requests, so a live answer usually gets
+  one full text within its 20 s limit; a corpus build waits for all of them.
+- **The claim check is on by default** (`VERIFY_CLAIMS`). `rerank` ranks
+  best, but on a 6 GB GPU it doesn't fit beside the 7B and the claim check's
+  NLI model (loading all three ran out of memory), and on the CPU the claim
+  check takes a median of 52 s an answer. The claim check's gain shows in the
+  answers and rerank's doesn't, so `hybrid` stays the default; with a larger
+  GPU, set `DEFAULT_STRATEGY=rerank`. The Docker image, which has no GPU,
+  turns the claim check off. The writer stays local and free; Claude Haiku is
+  the better writer at $0.0025 an answer (`SYNTH_MODEL`).
+
+Every result above was measured before these changes. Benchmarks on the frozen
+corpus never grade or touch memory, so the first three don't affect them; the
+writer's new prompt and the full arXiv texts (which need a corpus rebuild) do,
+and haven't been measured yet. Nor has the "found too little" mark, which only
+live runs produce: in a first live test the 7B opened by saying the passages
+didn't cover a sub-question, then answered it from them.
 
 ## Limitations
 
@@ -784,22 +841,27 @@ the same chunks.
 
 1. **Plan.** The planner splits the question into sub-questions.
 2. **Check memory first.** Each sub-question is embedded and searched against the
-   vector store. If strong matches already exist, reuse them — no web call.
+   vector store. If strong matches exist from pages fetched in the last 7 days,
+   before this question started, and the grader finds them sufficient, reuse
+   them — no web call.
 3. **Fetch what's missing.** Otherwise: search (Tavily) → gather content from
-   Tavily/Wikipedia/arXiv (scrape only when needed) → chunk → embed → write back
+   Tavily/Wikipedia/arXiv (scrape only when needed; a paper's full text when
+   arXiv has an HTML version, else its abstract) → chunk → embed → write back
    into memory so next time is cheaper.
-4. **Grade and correct.** A lightweight LLM call grades whether the retrieved
-   context actually answers the sub-question. If it's weak, the worker rewrites
-   the query and retries (a bounded number of times so it can't loop forever).
+4. **Grade and correct.** An LLM call grades whether the retrieved passages
+   actually answer the sub-question. If they're weak, the worker rewrites
+   the query and retries (a bounded number of times so it can't loop forever),
+   keeping the earlier attempt's passages too.
    This is the "corrective RAG" idea. With `DEPENDENCY_PASSING=true`, a
    sub-question that depends on others first rewrites its search query from
    what they found (off by default; [why](#dependency-passing)).
 5. **Synthesize.** The synthesizer writes the final cited report using only the
    retrieved context, fenced as data with any planted orders removed; links
-   that aren't sources are removed from the report.
-6. **Check claims (optional).** With `VERIFY_CLAIMS=true`, each sentence is
-   checked against the passages and a missing citation is added where one
-   entails it.
+   that aren't sources are removed from the report. It sees the sub-questions,
+   marked where the search found too little, and today's date.
+6. **Check claims.** Each sentence is checked against the passages and a
+   missing citation is added where one entails it (`VERIFY_CLAIMS`, on by
+   default).
 7. **Evaluate.** When run through the harness, the answer is saved, then judged.
 
 ---
@@ -1023,7 +1085,8 @@ docker compose up -d db
 ollama pull qwen2.5:7b
 ```
 
-**5. Try a single question** (the strategy is optional; `hybrid` is the default):
+**5. Try a single question** (the strategy is optional; `hybrid` is the
+default, set by `DEFAULT_STRATEGY`):
 ```bash
 python -m src.orchestrator "What is Reciprocal Rank Fusion?"
 python -m src.orchestrator "What is Reciprocal Rank Fusion?" closed_book

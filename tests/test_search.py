@@ -132,3 +132,60 @@ async def test_arxiv_calls_are_spaced_across_tasks(monkeypatch):
     await asyncio.gather(throttle.wait(), throttle.wait(), throttle.wait())
 
     assert waited == [3.0, 3.0]  # the first call goes at once
+
+
+ARXIV_PAGE = """<html><body><nav>Menu</nav>
+<article class="ltx_document">
+<h1 class="ltx_title ltx_title_document">Rank Fusion</h1>
+<div class="ltx_authors">A. Author</div>
+<div class="ltx_abstract"><h6>Abstract</h6><p class="ltx_p">We fuse
+   rankings.</p></div>
+<section class="ltx_section"><h2>1 Method</h2>
+<p class="ltx_p">The score is <math alttext="1/(k+r)"><mi>x</mi></math> per list.</p>
+<figure><figcaption>Figure 1: Recall.</figcaption></figure></section>
+<section class="ltx_bibliography"><p>[1] Some reference.</p></section>
+</article></body></html>"""
+
+
+def test_an_arxiv_page_becomes_paragraphs_without_references():
+    assert search.parse_arxiv_html(ARXIV_PAGE) == (
+        "Rank Fusion\n\nAbstract\n\nWe fuse rankings.\n\n1 Method\n\n"
+        "The score is 1/(k+r) per list.\n\nFigure 1: Recall."
+    )
+    assert search.parse_arxiv_html("<html><body>Not a paper</body></html>") is None
+
+
+def test_arxiv_html_urls():
+    assert search.arxiv_html_url("http://arxiv.org/abs/2005.11401v4") == (
+        "https://arxiv.org/html/2005.11401v4"
+    )
+    assert search.arxiv_html_url("https://example.com/abs/1") is None
+
+
+@pytest.mark.parametrize(
+    ("respond", "expected"),
+    [
+        (lambda r: httpx.Response(200, text=ARXIV_PAGE), "Rank Fusion"),
+        # No HTML version: arXiv sends the reader to the abstract page.
+        (
+            lambda r: (
+                httpx.Response(302, headers={"Location": "https://arxiv.org/abs/2005.11401v4"})
+                if "/html/" in r.url.path
+                else httpx.Response(200, text="<html>abstract page</html>")
+            ),
+            None,
+        ),
+        (lambda r: httpx.Response(404), None),
+    ],
+    ids=["paper", "no-html-version", "missing"],
+)
+async def test_arxiv_full_text(monkeypatch, sleeps, respond, expected):
+    monkeypatch.setattr(search, "_arxiv_page_throttle", search._Throttle(lambda: 0.0))
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        search.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw),
+    )
+    text = await search.arxiv_full_text("http://arxiv.org/abs/2005.11401v4")
+    assert (text or "").startswith(expected or "") and (text is None) == (expected is None)
