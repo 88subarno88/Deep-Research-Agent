@@ -116,7 +116,16 @@ def prompt_budget(llm: LLMClient) -> int:
 
 @traced("synthesize")
 async def synthesize(query: str, worker_results, llm: LLMClient, cost: CostTracker) -> Report:
-    chunks = _unique_chunks(worker_results)
+    return await write_report(query, _unique_chunks(worker_results), llm, cost)
+
+
+async def write_report(
+    query: str, chunks: list[Retrieved], llm: LLMClient, cost: CostTracker
+) -> Report:
+    """The report on these chunks: what synthesize does once the workers are done.
+
+    The injection eval (evals/injection_eval.py) calls it with saved passages.
+    """
     kept, dropped = fit_chunks(query, chunks, prompt_budget(llm))
     if dropped:
         log.warning(
