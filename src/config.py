@@ -123,7 +123,9 @@ class Settings(BaseSettings):
 
     # How much research a question gets. full: plan sub-questions and research
     # each; single: one search for the question itself, no planner; auto: a
-    # short LLM call picks one of the two (src/agents/effort.py).
+    # short LLM call picks one of the two (src/agents/effort.py). On corpus v1
+    # auto kept correctness at 0.71 and cut the mean time from 81 s to 65 s,
+    # but cited a required source in 1 of 14 one-search answers instead of 6.
     research_effort: Literal["full", "auto", "single"] = "full"
     max_subquestions: int = 6
     max_corrective_retries: int = 1

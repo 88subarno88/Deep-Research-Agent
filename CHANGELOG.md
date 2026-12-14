@@ -14,6 +14,12 @@ each choice was made is in the [ADRs](docs/adr/README.md).
   third round took two to three times as long and didn't improve the answers.
 - `evals/iterations.py` splits one looping run into a run per round, so the
   rounds are judged and compared on the same questions and research.
+- **A choice of effort per question** (`RESEARCH_EFFORT`: `full`, `single` or
+  `auto`, default `full`): `auto` asks a short classifier whether one search is
+  enough ([ADR 0009](docs/adr/0009-research-effort.md)). On corpus v1 it is as
+  correct as the full research and 20% faster, but cites original sources less
+  often, so it stays an option. `evals/effort.py` scores it against always
+  doing either and against chance.
 
 ### Changed
 - **The claim check is on by default** (`VERIFY_CLAIMS`); the Docker image,

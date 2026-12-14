@@ -88,6 +88,11 @@ labels yet.
   (81 s → 160 s) and left correctness no better (0.71 → 0.68, 95% CI of the
   change [−0.07, +0.02])
   ([details](#more-rounds-of-research)).
+- **One search is often enough, at a price.** A classifier that sends simple
+  questions to a single search keeps correctness at 0.71 and cuts the mean time
+  from 81 s to 65 s, but those answers cite the original paper or docs less
+  often. It's an option, not the default
+  ([details](#how-much-research-a-question-needs)).
 
 The whole pipeline runs **locally** on one 6 GB laptop GPU, so the agent costs
 nothing in API fees. [What was wrong with the old numbers](#what-was-wrong-with-the-old-numbers)
@@ -543,6 +548,51 @@ gap finder is the same 7B. A stronger model on the live web may do better, and
 that isn't measured. `python -m evals.iterations report` prints the paired
 tests from [evals/results/iterations/](evals/results/iterations/).
 
+### How much research a question needs
+
+Not every question needs a plan and several searches. With
+`RESEARCH_EFFORT=auto`, a short call to the local 7B
+([src/agents/effort.py](src/agents/effort.py)) reads the question first and
+picks one search or the full research
+([ADR 0009](docs/adr/0009-research-effort.md)). `single` and `full` force one
+or the other; `full` is the default. Whether memory can answer instead of the
+web is still the worker's call, since the question alone can't tell.
+
+All 78 questions were answered both ways (`hybrid`, the local `qwen2.5:7b`,
+corpus v1, one run each, judged by Haiku), so each way of choosing can be
+scored by taking each question's result from the run it picks:
+
+| Choice | Correctness | Faithfulness | Citation precision | Citation recall | Latency (mean) |
+|---|---|---|---|---|---|
+| `full`: always the full research | 0.71 [0.65, 0.77] | 0.85 | 0.83 | **0.21** [0.10, 0.33] | 81 s |
+| `single`: always one search | 0.68 [0.62, 0.74] | 0.87 | 0.89 | 0.10 [0.02, 0.19] | **34 s** |
+| `auto`: the classifier picks | 0.71 [0.65, 0.76] | 0.84 | 0.85 | 0.10 [0.02, 0.21] | 65 s |
+| at random, as often as `auto` | 0.70 [0.65, 0.75] | 0.86 | 0.85 | 0.17 [0.08, 0.25] | 63 s |
+
+- **`auto` is as correct and 20% faster:** correctness +0.00 [−0.04, +0.04],
+  time −17 s [−22, −11], the classifier's 1.3 s included. It sends 31 of the 78
+  to one search: half the definitions, 8 of 26 comparisons, none of the 12
+  multi-hop questions. Those 31 take about 36 s instead of 80 s.
+- **But it cites original sources less, so it's off by default.** Of the 14
+  questions it sent to one search that list a required source, 6 cited it with
+  the full research and 1 with one search. In those five, the single search
+  found only pages about the paper or tool, never its own. None went the
+  other way (exact McNemar p = 0.06: suggestive, not proven).
+- **I overrode my own rule here.** Set before the results, it was to turn `auto`
+  on if it saved time and correctness couldn't have dropped by more than 0.05.
+  It passed. The rule didn't mention sources, and for a research agent it
+  should have.
+- **The classifier isn't shown to beat chance** (correctness +0.01
+  [−0.02, +0.04]). Even always searching once costs little correctness here:
+  −0.02 [−0.09, +0.04]. The questions where it seems to matter are multi-hop
+  (0.69 → 0.56), but there are only 12 of them [−0.33, +0.06].
+
+Frozen runs skip the planner and the web, which one search would save on too,
+so the saving in real use should be larger; that isn't measured. The tables
+come from `python -m evals.effort report` on
+[evals/results/effort/](evals/results/effort/) and round 1 of
+[evals/results/iterations/](evals/results/iterations/).
+
 ### How far to trust the judge
 
 Fifty of the benchmark's answers (one per question, every strategy and
@@ -889,7 +939,10 @@ the same chunks.
 
 ## How one question flows through the system
 
-1. **Plan.** The planner splits the question into sub-questions.
+1. **Plan.** The planner splits the question into sub-questions. With
+   `RESEARCH_EFFORT=auto`, a short call first decides whether one search is
+   enough and skips the planner if so (off by default;
+   [why](#how-much-research-a-question-needs)).
 2. **Check memory first.** Each sub-question is embedded and searched against the
    vector store. If strong matches exist from pages fetched in the last 7 days,
    before this question started, and the grader finds them sufficient, reuse
@@ -959,6 +1012,7 @@ deep-research-agent/
 │   │   ├── planner.py         # question → sub-questions + dependency graph
 │   │   ├── worker.py          # one sub-question → researched context
 │   │   ├── synthesizer.py     # all context → one cited report
+│   │   ├── effort.py          # one search or the full research? (RESEARCH_EFFORT)
 │   │   ├── gaps.py            # what a draft still doesn't answer → new sub-questions (MAX_ITERATIONS)
 │   │   ├── verifier.py        # each sentence checked by NLI; missing citations added (VERIFY_CLAIMS)
 │   │   ├── guard.py           # injection defences: delimit, rule, strip, filter (ADR 0007)
@@ -966,6 +1020,7 @@ deep-research-agent/
 │   │       ├── planner.txt
 │   │       ├── worker_grader.txt
 │   │       ├── gap_finder.txt
+│   │       ├── effort.txt
 │   │       ├── synthesizer.txt
 │   │       ├── synthesizer_reminder.txt  # citation rules repeated after the passages
 │   │       └── query_rewrite.txt
@@ -998,12 +1053,13 @@ deep-research-agent/
 │   ├── routing.py             # writer models compared: paired tests, Pareto front, cost chart
 │   ├── verify_replay.py       # the claim verifier run on a saved run's answers, offline
 │   ├── verify_eval.py         # each run against its replay: what verification changes
+│   ├── effort.py              # ways of choosing the effort, scored from one run of each
 │   ├── iterations.py          # the research loop: one run split by round, each round judged
 │   ├── injection_eval.py      # prompt-injection suite: attacks in host pages, canaries scored by code
 │   ├── injection/             # the attacks and host pages
 │   ├── runs/                  # raw run outputs (gitignored)
 │   └── results/               # judged results of benchmark v1; routing/, verify/, dependency_passing/,
-│                              # iterations/ (the research loop),
+│                              # iterations/ (the research loop), effort/ (one search or full),
 │                              # injection/ (attack success), guard/ (defences' quality cost);
 │                              # legacy/ holds the old ones
 │
