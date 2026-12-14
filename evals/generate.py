@@ -441,6 +441,10 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     configure_logging()
     try:
+        if args.corpus and not settings.today:
+            # The agents are told the corpus's build date, so a rerun's prompts
+            # match the first run's, and "latest" means as of the corpus.
+            settings.today = corpora.load_manifest(args.corpus)["created_at"][:10]
         run_dir = asyncio.run(
             generate(
                 args.strategy,

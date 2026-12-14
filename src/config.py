@@ -6,6 +6,7 @@ file but every field has a default so the app still imports without one.
 """
 
 import os
+from datetime import date
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -106,6 +107,11 @@ class Settings(BaseSettings):
     # could answer a "latest ..." question.
     memory_max_age_days: float = 7.0
 
+    # The date the agents are told is today (YYYY-MM-DD); empty: the system
+    # date. A benchmark on a frozen corpus sets the corpus's build date, so
+    # its prompts don't change from one day to the next.
+    today: str = ""
+
     max_subquestions: int = 6
     max_corrective_retries: int = 1
     # A sub-question that depends on others gets its first search query
@@ -183,6 +189,10 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3000"
+
+    def today_iso(self) -> str:
+        """The date the agents are told is today: TODAY, else the system date."""
+        return self.today or date.today().isoformat()
 
     @property
     def gemini_key_list(self) -> list[str]:

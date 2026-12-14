@@ -7,7 +7,8 @@ Flow (a corrective-RAG loop):
      finds them sufficient, skip the web.
   2. Else fetch -> chunk -> embed -> write back to memory, then retrieve.
      Fetch prefers Tavily's server-side content (raw_content), adds Wikipedia +
-     arXiv as reliable sources, and only scrapes URLs Tavily didn't extract.
+     arXiv (full text where arXiv has an HTML version) as reliable sources,
+     and only scrapes URLs Tavily didn't extract.
      If Tavily is unavailable (no key, quota, timeout), Wikipedia and arXiv
      carry on alone.
   3. Grade the context; if weak, rewrite the query and retry (bounded). A
@@ -44,7 +45,13 @@ from src.models.embeddings import EmbeddingClient
 from src.models.llm import LLMClient
 from src.observability import BudgetExceeded, CostTracker, span
 from src.tools.scrape import scrape_many
-from src.tools.search import SearchResult, arxiv_search, tavily_search, wikipedia_search
+from src.tools.search import (
+    SearchResult,
+    arxiv_full_text,
+    arxiv_search,
+    tavily_search,
+    wikipedia_search,
+)
 
 log = logging.getLogger(__name__)
 
@@ -305,11 +312,20 @@ class Worker:
         return None, None
 
     async def _arxiv(self, query: str) -> tuple[list[tuple[str, str, str]], str | None]:
-        """arXiv papers (primary sources for ML topics), and a note if the search failed."""
+        """arXiv papers (primary sources for ML topics), and a note if the search failed.
+
+        The search returns abstracts; each paper's full text replaces its
+        abstract if it can be fetched in time. Live, the search and the full
+        texts share one OPTIONAL_SOURCE_TIMEOUT_S; arXiv asks for 15 s between
+        page requests, so usually one paper gets its full text and the rest
+        keep their abstracts. A corpus build waits for every full text.
+        """
         self.cost.record_tool("arxiv")
+        seconds = self._optional_source_deadline()
+        deadline = None if seconds is None else asyncio.get_running_loop().time() + seconds
         try:
             with span("search", source="arxiv"):
-                async with asyncio.timeout(self._optional_source_deadline()):
+                async with asyncio.timeout_at(deadline):
                     papers = await arxiv_search(query, max_results=2)
         except TimeoutError:
             log.warning("arXiv search took over %.0f s; going on without it",
@@ -318,7 +334,28 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - one source failing mustn't stop the others
             log.warning("arXiv search failed: %r", exc)
             return [], "arXiv search failed"
-        return [(p.url, p.title, p.raw_content) for p in papers if p.raw_content], None
+        papers = [p for p in papers if p.raw_content]
+        # Papers stored recently are skipped later anyway; don't spend a fetch on them.
+        stored = await self.store.fresh_urls([p.url for p in papers], settings.refetch_after_days)
+        docs = []
+        for p in papers:
+            text = None
+            if p.url not in stored:
+                text = await self._arxiv_full_text(p.url, deadline)
+            docs.append((p.url, p.title, text or p.raw_content))
+        return docs, None
+
+    async def _arxiv_full_text(self, url: str, deadline: float | None) -> str | None:
+        """The paper's full text, or None (no HTML version, a failure, out of time)."""
+        try:
+            with span("search", source="arxiv_full_text"):
+                async with asyncio.timeout_at(deadline):
+                    return await arxiv_full_text(url)
+        except TimeoutError:
+            return None
+        except Exception as exc:  # noqa: BLE001 - the abstract is still there
+            log.warning("arXiv full text of %s failed: %r", url, exc)
+            return None
 
     async def _web_search(self, query: str, notes: list[str]) -> list[SearchResult]:
         """Tavily results, or none if Tavily is unavailable.
@@ -401,7 +438,9 @@ class Worker:
             + "\n".join(f"- {c.content[:PRIOR_CHUNK_CHARS]}" for c in p.chunks[:PRIOR_CHUNKS])
             for p in prior
         )
-        prompt = f"{findings}\n\nSub-question: {sub_question}"
+        prompt = (
+            f"Today's date: {settings.today_iso()}\n\n{findings}\n\nSub-question: {sub_question}"
+        )
         try:
             with span("rewrite"):
                 reply = await self.llm.generate_structured(
@@ -423,7 +462,10 @@ class Worker:
         # 7B called passages that answer the sub-question insufficient far
         # more often.
         context = "\n\n".join(f"[{i + 1}] {c.content}" for i, c in enumerate(chunks))
-        prompt = f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
+        prompt = (
+            f"Today's date: {settings.today_iso()}\n\n"
+            f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
+        )
         try:
             with span("grade"):
                 return await self.llm.generate_structured(

@@ -116,7 +116,7 @@ async def test_an_unchanged_page_counts_as_freshly_fetched(worker, fake_store):
     assert fake_store.sources["https://a.example"]["fetched_at"] > long_ago
 
 
-WEB_TOOLS = ("tavily_search", "wikipedia_search", "arxiv_search", "scrape_many")
+WEB_TOOLS = ("tavily_search", "wikipedia_search", "arxiv_search", "arxiv_full_text", "scrape_many")
 
 
 class FakeTools:
@@ -125,10 +125,12 @@ class FakeTools:
     Set tavily_error, wikipedia_error or arxiv_error to make that source fail.
     """
 
-    def __init__(self, tavily_results, wikipedia=None, arxiv=()):
+    def __init__(self, tavily_results, wikipedia=None, arxiv=(), full_texts=None):
         self.tavily_results = tavily_results
         self.wikipedia = wikipedia
         self.arxiv = list(arxiv)
+        self.full_texts = dict(full_texts or {})  # abstract URL -> the paper's full text
+        self.full_text_asked: list[str] = []
         self.tavily_error = self.wikipedia_error = self.arxiv_error = None
         self.tavily_calls = 0
         self.scraped: list[str] = []
@@ -148,6 +150,13 @@ class FakeTools:
         if self.arxiv_error:
             raise self.arxiv_error
         return self.arxiv
+
+    async def arxiv_full_text(self, url):
+        self.full_text_asked.append(url)
+        text = self.full_texts.get(url)
+        if isinstance(text, BaseException):
+            raise text
+        return text
 
     async def scrape_many(self, urls):
         self.scraped.extend(urls)
@@ -500,7 +509,8 @@ async def test_the_last_verdict_is_kept_and_earlier_passages_stay(
     assert first_ids <= {c.chunk_id for c in result.chunks}
 
 
-async def test_the_grader_reads_whole_passages(fake_store, fake_embedder):
+async def test_the_grader_reads_whole_passages_and_the_date(fake_store, fake_embedder, monkeypatch):
+    monkeypatch.setattr(settings, "today", "2026-01-02")
     grader = FakeLLM(GRADE_SUFFICIENT)
     worker = _mode_worker(fake_store, fake_embedder, "build", grader)
     passage = "BM25 ranks documents. " * 60  # ~1,300 characters
@@ -510,4 +520,47 @@ async def test_the_grader_reads_whole_passages(fake_store, fake_embedder):
     )
 
     prompt = grader.calls[0]["prompt"]
-    assert passage in prompt
+    assert passage in prompt and "Today's date: 2026-01-02" in prompt
+
+
+# ---- arXiv full text ----
+
+FULL_TEXT = "A paper\n\nIntroduction\n\nThe whole paper about ranking."
+
+
+async def test_arxiv_papers_are_stored_with_their_full_text(worker, fake_store, backup_tools):
+    backup_tools.full_texts[PAPER.url] = FULL_TEXT
+    await worker._fetch_and_store("bm25")
+    contents = {d["url"]: d["content"] for d in fake_store.documents}
+    assert contents[PAPER.url] == FULL_TEXT
+
+
+@pytest.mark.parametrize("full_text", [None, httpx.ConnectError("down")], ids=["none", "error"])
+async def test_without_a_full_text_the_abstract_is_kept(
+    worker, fake_store, backup_tools, full_text
+):
+    backup_tools.full_texts[PAPER.url] = full_text
+    await worker._fetch_and_store("bm25")
+    contents = {d["url"]: d["content"] for d in fake_store.documents}
+    assert contents[PAPER.url] == PAPER.raw_content
+
+
+async def test_a_paper_in_memory_is_not_fetched_again(worker, fake_store, backup_tools):
+    await worker._store_documents([(PAPER.url, PAPER.title, "Stored copy.")])
+    await worker._fetch_and_store("bm25")
+    assert backup_tools.full_text_asked == []
+
+
+async def test_a_slow_full_text_falls_back_to_the_abstract_in_time(
+    worker, fake_store, backup_tools, monkeypatch
+):
+    monkeypatch.setattr(settings, "optional_source_timeout_s", 0.05)
+
+    async def stuck(url):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(worker_module, "arxiv_full_text", stuck)
+    async with asyncio.timeout(2):
+        await worker._fetch_and_store("bm25")
+    contents = {d["url"]: d["content"] for d in fake_store.documents}
+    assert contents[PAPER.url] == PAPER.raw_content

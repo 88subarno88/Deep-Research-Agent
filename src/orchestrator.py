@@ -249,7 +249,7 @@ class Orchestrator:
     async def _answer_closed_book(self, query: str, cost: CostTracker) -> Report:
         resp = await self.models.synth.generate(
             query,
-            system=_CLOSED_BOOK_PROMPT,
+            system=f"{_CLOSED_BOOK_PROMPT}\nToday's date: {settings.today_iso()}",
             temperature=0.1,
             max_tokens=settings.synth_max_output_tokens,
         )
