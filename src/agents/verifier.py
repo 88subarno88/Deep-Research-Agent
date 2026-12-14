@@ -35,7 +35,7 @@ from typing import Protocol
 from src.agents.synthesizer import Report
 from src.claims import cited_numbers, map_sentences, split_sentences
 from src.config import settings
-from src.models.gpu import model_kwargs, resolve_device, run_on
+from src.models.gpu import model_kwargs, on_gpu, resolve_device, run_on
 from src.observability import traced
 
 log = logging.getLogger(__name__)
@@ -92,9 +92,10 @@ class CrossEncoderNli:
                     raise
                 # Something else on the GPU grew (Ollama reloaded, a second
                 # process): free what's cached and try half as many at once.
-                import torch
+                if on_gpu(self.device):
+                    import torch
 
-                torch.cuda.empty_cache()
+                    torch.cuda.empty_cache()
                 self.batch //= 2
                 log.warning("NLI ran out of GPU memory; %d pairs a pass from now on", self.batch)
         return [float(p[self.index]) for p in probs]
