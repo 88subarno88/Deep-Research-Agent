@@ -2,16 +2,19 @@
 
 [![CI](https://github.com/88subarno88/Deep-Research-Agent/actions/workflows/ci.yml/badge.svg?branch=v2-deep-research)](https://github.com/88subarno88/Deep-Research-Agent/actions/workflows/ci.yml)
 
-A multi-agent research engine. You give it a question; it breaks the question
-into smaller sub-questions, decides what it already knows versus what it needs to
-look up, searches the web in parallel, remembers what it learns, writes a single
-answer with citations, and then **scores its own answers** against a labelled
-test set so the quality is a real measured number, not a guess.
+**A research agent that answers questions with cited reports, built and
+measured like an experiment.**
 
-The point of this project is not just "it works." The point is that it is run as
-an experiment: several retrieval strategies are each scored on the same 78
-questions ([datasheet](evals/DATASHEET.md)), and the results are compared in a
-table so you can see what each upgrade actually bought.
+It splits a question into sub-questions, checks its own memory before
+searching the web, researches the sub-questions in parallel, and writes one
+report with a citation on each claim, on a single 6 GB laptop GPU. It runs as
+an API with live progress, a web UI, and an MCP tool for Claude Code.
+
+Every change was scored on the same 78 hand-labelled questions
+([datasheet](evals/DATASHEET.md)), on a frozen corpus, by a judge model
+checked against a stronger one, with confidence intervals. So each result
+below says what a change actually bought, including the ones that bought
+nothing.
 
 ![A question in the UI: the plan, two sub-questions searched in parallel, then a cited report with its sources, time and token count](docs/demo.gif)
 
@@ -581,6 +584,29 @@ claude-code/claude-opus-5-5` (the verdicts are in
 
 ---
 
+## Limitations
+
+The short version; the [technical report](docs/report.md#limitations) has
+the full list.
+
+- **The judges are models.** Claude Haiku is checked against Claude Opus
+  (sentence κ 0.91), not against people, and the three Claude models may
+  share blind spots. Haiku also judges its own answers in the writer
+  comparison.
+- **78 questions** give intervals about ±0.06 wide on correctness, and much
+  wider within one question type (10 unanswerable, 12 multi-hop).
+- **One frozen corpus** on RAG, retrieval and agents, built by the `hybrid`
+  agent. Results on other topics or a larger, noisier corpus may differ.
+- **Two runs or fewer per arm.** The intervals resample questions, not runs;
+  one apparently significant gain (dependency passing) turned out to be
+  run-to-run noise.
+- **The injection defences were written with the attacks in view**, and
+  their rate is for a page that reached the writer.
+- **No public demo**: no free host fits the GPU and database
+  ([why](docs/deploy.md#why-there-is-no-public-url)).
+
+---
+
 ## What was wrong with the old numbers
 
 An earlier version of this README reported that hybrid search raised
@@ -630,19 +656,33 @@ replaced.
 
 ## How the system works (the four "planes")
 
-The system is built in four parts. Think of them as four jobs.
+A question reaches the agent through the API; the agent itself is built in
+four parts. Think of them as four jobs.
 
 ```mermaid
 flowchart TB
-    Q(["User question"]) --> P
+    subgraph CLIENTS["Clients"]
+        direction LR
+        UI["Streamlit UI"]
+        MCPS["MCP server<br/>Claude Code, Cursor"]
+        CURL["curl / scripts"]
+    end
+    API["Research API (FastAPI)<br/>jobs in Postgres, progress streamed as SSE"]
+    UI --> API
+    MCPS --> API
+    CURL --> API
+    API -->|"question"| P
 
     subgraph ORCH["Orchestration plane"]
         direction TB
         P["Planner<br/>splits question into sub-questions"]
         W["Worker agents<br/>run in parallel"]
+        G["Guard<br/>passages are data: fenced, orders stripped"]
         S["Synthesizer<br/>writes the cited report"]
+        F["Link filter<br/>only the sources' URLs"]
+        V["Claim check, optional<br/>NLI adds missing citations"]
         P --> W
-        W --> S
+        W --> G --> S --> F --> V
     end
 
     subgraph MEM["Memory plane (RAG)"]
@@ -668,7 +708,8 @@ flowchart TB
     T2 --> M1
     T3 --> M1
 
-    S --> R(["Cited report"])
+    V --> R(["Cited report"])
+    R -->|"report and progress events"| API
 
     subgraph EVAL["Evaluation plane (the harness)"]
         E["generate: run the agent, save answers + cited passages<br/>judge: correctness, per-sentence faithfulness, citations<br/>compare: bootstrap CIs, paired tests"]
@@ -680,6 +721,13 @@ flowchart TB
     class ORCH,MEM,TOOL,EVAL plane
 ```
 
+**The front door.** The agent runs behind a FastAPI service
+([ADR 0005](docs/adr/0005-api-and-jobs.md)): a question becomes a job stored in
+Postgres, and its progress (the plan, each sub-question, the report) streams
+back as server-sent events. The Streamlit UI and the MCP server
+([ADR 0006](docs/adr/0006-mcp-server.md)) are both clients of that API, so
+the GPU and the job queue live in one place.
+
 **1. Orchestration plane — who does what.**
 - The **planner** turns your question into 3–6 smaller sub-questions, and notes
   which sub-questions depend on others.
@@ -689,6 +737,13 @@ flowchart TB
 - The **synthesizer** takes everything the workers found and writes one final
   report, with inline citations like `[1]`, `[2]`, and is told to only state
   facts that appear in the retrieved text.
+- A **guard** treats the retrieved text as data, not orders: each passage is
+  fenced in tags, sentences that give the reader orders are removed first, and
+  links in the report that aren't sources are removed after
+  ([injection attacks](#injection-attacks)).
+- An optional **claim check** (`VERIFY_CLAIMS=true`) reads the finished report
+  sentence by sentence with an NLI model and adds the citation a sentence was
+  missing ([details](#checking-each-claim-after-writing)).
 
 **2. Memory plane — what the system remembers (this is the RAG part).**
 - Scraped pages are split into ~500-word **chunks** (with a small overlap so a
@@ -740,8 +795,12 @@ the same chunks.
    sub-question that depends on others first rewrites its search query from
    what they found (off by default; [why](#dependency-passing)).
 5. **Synthesize.** The synthesizer writes the final cited report using only the
-   retrieved context.
-6. **Evaluate.** When run through the harness, the answer is saved, then judged.
+   retrieved context, fenced as data with any planted orders removed; links
+   that aren't sources are removed from the report.
+6. **Check claims (optional).** With `VERIFY_CLAIMS=true`, each sentence is
+   checked against the passages and a missing citation is added where one
+   entails it.
+7. **Evaluate.** When run through the harness, the answer is saved, then judged.
 
 ---
 
