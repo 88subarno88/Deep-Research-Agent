@@ -16,10 +16,11 @@ chunks first.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from src.agents import guard
 from src.config import settings
 from src.memory.store import Retrieved
 from src.models.llm import LLMClient, estimate_tokens
@@ -52,6 +53,10 @@ class Report:
     context: list[Retrieved] = field(default_factory=list)
     # Each sentence's check, when VERIFY_CLAIMS is on (src/agents/verifier.py).
     verification: Verification | None = None
+    # What the injection defences took out (src/agents/guard.py): sentences
+    # giving orders, from the passages; links that aren't sources, from the report.
+    stripped_sentences: int = 0
+    removed_links: int = 0
 
 
 def _unique_chunks(worker_results) -> list[Retrieved]:
@@ -70,7 +75,9 @@ def _unique_chunks(worker_results) -> list[Retrieved]:
     return unique
 
 
-def _build_prompt(query: str, chunks: list[Retrieved]) -> tuple[str, list[str]]:
+def _build_prompt(
+    query: str, chunks: list[Retrieved], defences: frozenset[str] = frozenset()
+) -> tuple[str, list[str]]:
     """The user prompt for these chunks, and the numbered source list."""
     numbers: dict[str, int] = {}
     sources: list[str] = []
@@ -80,44 +87,81 @@ def _build_prompt(query: str, chunks: list[Retrieved]) -> tuple[str, list[str]]:
         if url not in numbers:
             numbers[url] = len(sources) + 1
             sources.append(url)
-        blocks.append(f"[{numbers[url]}] (from {c.source_title or url})\n{c.content}")
+        if "delimit" in defences:
+            blocks.append(guard.delimit(numbers[url], c.source_title or url, c.content))
+        else:
+            blocks.append(f"[{numbers[url]}] (from {c.source_title or url})\n{c.content}")
     source_map = "\n".join(f"[{i + 1}] {u}" for i, u in enumerate(sources))
+    reminder = _REMINDER + ("\n" + guard.REMINDER if "rule" in defences else "")
     prompt = (
         f"Original question: {query}\n\n"
         f"Numbered sources:\n{source_map}\n\n"
-        "Context passages:\n" + "\n\n".join(blocks) + "\n\n" + _REMINDER
+        "Context passages:\n" + "\n\n".join(blocks) + "\n\n" + reminder
     )
     return prompt, sources
 
 
 def fit_chunks(
-    query: str, chunks: list[Retrieved], prompt_budget: int
+    query: str,
+    chunks: list[Retrieved],
+    prompt_budget: int,
+    defences: frozenset[str] = frozenset(),
 ) -> tuple[list[Retrieved], int]:
     """Drop the lowest-scoring chunks until the prompt fits `prompt_budget` tokens.
 
     The chunks that stay keep their original order. Returns (kept, dropped count).
     """
     kept = list(chunks)
-    while kept and estimate_tokens(_build_prompt(query, kept)[0]) > prompt_budget:
+    while kept and estimate_tokens(_build_prompt(query, kept, defences)[0]) > prompt_budget:
         lowest = min(range(len(kept)), key=lambda i: kept[i].score)
         kept.pop(lowest)
     return kept, len(chunks) - len(kept)
 
 
-def prompt_budget(llm: LLMClient) -> int:
+def system_prompt(defences: frozenset[str] = frozenset()) -> str:
+    return _PROMPT + ("\n" + guard.RULE if "rule" in defences else "")
+
+
+def prompt_budget(llm: LLMClient, defences: frozenset[str] = frozenset()) -> int:
     """Tokens available to the user prompt: the window minus system prompt and reply."""
     return (
         llm.context_window
         - settings.synth_max_output_tokens
-        - estimate_tokens(_PROMPT)
+        - estimate_tokens(system_prompt(defences))
         - _TEMPLATE_MARGIN
     )
 
 
 @traced("synthesize")
 async def synthesize(query: str, worker_results, llm: LLMClient, cost: CostTracker) -> Report:
-    chunks = _unique_chunks(worker_results)
-    kept, dropped = fit_chunks(query, chunks, prompt_budget(llm))
+    return await write_report(query, _unique_chunks(worker_results), llm, cost)
+
+
+async def write_report(
+    query: str,
+    chunks: list[Retrieved],
+    llm: LLMClient,
+    cost: CostTracker,
+    defences: frozenset[str] | None = None,
+) -> Report:
+    """The report on these chunks: what synthesize does once the workers are done.
+
+    `defences` defaults to INJECTION_DEFENCES. The injection eval
+    (evals/injection_eval.py) calls it with saved passages.
+    """
+    if defences is None:
+        defences = guard.parse(settings.injection_defences)
+    stripped = 0
+    if "strip" in defences:
+        cleaned = []
+        for c in chunks:
+            text, n = guard.strip_orders(c.content)
+            stripped += n
+            cleaned.append(replace(c, content=text) if n else c)
+        chunks = cleaned
+        if stripped:
+            log.warning("removed %d sentence(s) giving orders from the passages", stripped)
+    kept, dropped = fit_chunks(query, chunks, prompt_budget(llm, defences), defences)
     if dropped:
         log.warning(
             "dropped %d of %d chunks (lowest scores first) to fit the %d-token context window",
@@ -131,15 +175,25 @@ async def synthesize(query: str, worker_results, llm: LLMClient, cost: CostTrack
             sources=[],
             dropped_chunks=dropped,
         )
-    prompt, sources = _build_prompt(query, kept)
+    prompt, sources = _build_prompt(query, kept, defences)
     resp = await llm.generate(
-        prompt, system=_PROMPT, temperature=0.1, max_tokens=settings.synth_max_output_tokens
+        prompt,
+        system=system_prompt(defences),
+        temperature=0.1,
+        max_tokens=settings.synth_max_output_tokens,
     )
     cost.record_llm(resp)
+    text, removed = resp.text, 0
+    if "filter" in defences:
+        text, removed = guard.keep_source_links(text, sources)
+        if removed:
+            log.warning("removed %d link(s) that aren't sources from the report", removed)
     return Report(
-        text=resp.text,
+        text=text,
         sources=sources,
         context_chunks=len(kept),
         dropped_chunks=dropped,
         context=kept,
+        stripped_sentences=stripped,
+        removed_links=removed,
     )

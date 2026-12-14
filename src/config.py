@@ -129,6 +129,12 @@ class Settings(BaseSettings):
     # of the citations it added. Ranking windows with the embedder, or weighting
     # rare words (IDF), kept fewer.
     verify_candidates: int = 32
+    # Defences against orders planted in retrieved pages (src/agents/guard.py,
+    # ADR 0007), comma-separated; "" turns them all off. delimit: passages in
+    # tags, with fake ends removed; rule: the system prompt says passages are
+    # data; strip: sentences giving the reader orders are removed; filter:
+    # links in the report that aren't sources are removed.
+    injection_defences: str = "delimit,rule,strip,filter"
     # In live use, how long a worker waits for Wikipedia or arXiv before going
     # on without it. A busy arXiv (429s, retried after 10 and 30 s, and 20 s
     # read timeouts) once held searches for up to 3.5 min. Corpus builds wait
