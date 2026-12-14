@@ -103,6 +103,8 @@ def arm_tags(values: Mapping) -> list[str]:
     tags = [tag for name, tag in ARM_FLAGS if values.get(name)]
     if (values.get("max_iterations") or 1) > 1:
         tags.append(f"iter{values['max_iterations']}")
+    if (values.get("research_effort") or "full") != "full":
+        tags.append(values["research_effort"])
     return tags
 
 
@@ -150,11 +152,15 @@ def run_models(strategy: str, provider: str, frozen: bool) -> dict[str, str]:
     """The model of each role the run uses (src/models/roles.py).
 
     Closed-book answers and runs on a frozen corpus (saved plans, no grading)
-    only call the synthesizer.
+    only call the synthesizer; with RESEARCH_EFFORT=auto a frozen run's
+    planner model picks the effort.
     """
     specs = role_specs(provider)
-    if strategy == "closed_book" or frozen:
+    if strategy == "closed_book":
         return {"synth": specs["synth"]}
+    if frozen:
+        roles = ("planner", "synth") if settings.research_effort == "auto" else ("synth",)
+        return {role: specs[role] for role in roles}
     return specs
 
 
@@ -245,6 +251,7 @@ def output_row(row: dict, result: RunResult | None, latency: float, error: str |
         "cost": result.cost,
         "trace_id": result.trace_id,
         "timings": result.timings,
+        "effort": result.effort,
         # The research loop (MAX_ITERATIONS): how many reports were written,
         # and each one before the last, so one run shows every iteration.
         "iterations": result.iterations,

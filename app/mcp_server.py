@@ -62,7 +62,10 @@ class Progress:
         if event.type == "plan_ready":
             subquestions = data.get("subquestions", [])
             self.total = len(subquestions) + 3
-            message = f"Plan: {len(subquestions)} sub-question(s)"
+            if data.get("effort") == "single":
+                message = "Plan: one search"
+            else:
+                message = f"Plan: {len(subquestions)} sub-question(s)"
         elif event.type == "worker_done":
             if data.get("failed"):
                 outcome = "failed"

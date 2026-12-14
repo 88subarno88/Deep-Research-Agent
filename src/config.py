@@ -7,6 +7,7 @@ file but every field has a default so the app still imports without one.
 
 import os
 from datetime import date
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -120,6 +121,10 @@ class Settings(BaseSettings):
     # the room. With a larger GPU, set rerank.
     default_strategy: str = "hybrid"
 
+    # How much research a question gets. full: plan sub-questions and research
+    # each; single: one search for the question itself, no planner; auto: a
+    # short LLM call picks one of the two (src/agents/effort.py).
+    research_effort: Literal["full", "auto", "single"] = "full"
     max_subquestions: int = 6
     max_corrective_retries: int = 1
     # The research loop: after a report, a gap finder lists what it still

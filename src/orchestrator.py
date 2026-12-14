@@ -20,6 +20,11 @@ while building a frozen corpus, "frozen" for benchmarks on one. `plans` maps a
 question to the plan saved when its corpus was built; such a question skips
 the planner, so every strategy researches exactly the same sub-questions.
 
+RESEARCH_EFFORT decides how much research a question gets: "full" plans
+sub-questions, "single" searches once for the question itself, and "auto" has a
+classifier (src/agents/effort.py) pick. Corpus builds always do the full
+research.
+
 With MAX_ITERATIONS above 1 the run is a research loop: after each report, a
 gap finder (src/agents/gaps.py) lists what it still doesn't answer as new
 sub-questions; they are researched and the report is written again, until no
@@ -28,7 +33,7 @@ Every report before the last is kept as a draft, so one run shows what each
 iteration added.
 
 `run(query, on_event=...)` reports progress as it goes, for the API's live
-stream: `plan_ready` (the sub-questions), `worker_done` (one per sub-question,
+stream: `plan_ready` (the effort and the sub-questions), `worker_done` (one per sub-question,
 as each finishes), `synthesis_started`, and, for each further iteration,
 `gaps_found` (its new sub-questions) followed by their `worker_done` events and
 another `synthesis_started`; then exactly one of `report_ready` or `error`.
@@ -46,8 +51,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from src.agents.effort import Effort, choose_effort
 from src.agents.gaps import find_gaps
-from src.agents.planner import Plan, SubQuestion, plan_query
+from src.agents.planner import Plan, SubQuestion, fallback_plan, plan_query
 from src.agents.synthesizer import Report, researched, synthesize
 from src.agents.verifier import load_nli, verify
 from src.agents.worker import (
@@ -153,6 +159,8 @@ class RunResult:
     timings: dict = field(default_factory=dict)  # stage -> wall_s, busy_s, count
     # Reports before the last iteration's, oldest first (MAX_ITERATIONS > 1).
     drafts: list[Draft] = field(default_factory=list)
+    # How much research it got: one search, or planned. None: closed book.
+    effort: Effort | None = None
 
     @property
     def iterations(self) -> int:
@@ -247,14 +255,17 @@ class Orchestrator:
         cost = CostTracker()
         plan = Plan(subquestions=[])
         worker_results: list[WorkerResult] = []
+        effort: Effort | None = None
         try:
             if self.closed_book:
                 await emit("synthesis_started", n_chunks=0)
                 report = await self._answer_closed_book(query, cost)
                 return RunResult(query, plan, [], report, cost.summary(), self.strategy)
-            plan = await self.plan(query, cost)
+            effort = await self.effort(query, cost)
+            plan = fallback_plan(query) if effort == "single" else await self.plan(query, cost)
             await emit(
                 "plan_ready",
+                effort=effort,
                 subquestions=[
                     {"id": sq.id, "question": sq.question, "depends_on": list(sq.depends_on)}
                     for sq in plan.subquestions
@@ -308,6 +319,7 @@ class Orchestrator:
                 cost.summary(),
                 self.strategy,
                 drafts=drafts,
+                effort=effort,
             )
         except BudgetExceeded as exc:
             return RunResult(
@@ -318,6 +330,7 @@ class Orchestrator:
                 cost.summary(),
                 self.strategy,
                 error=str(exc),
+                effort=effort,
             )
 
     async def _write(
@@ -329,6 +342,17 @@ class Orchestrator:
         if settings.verify_claims:
             report = await verify(report)
         return report
+
+    async def effort(self, query: str, cost: CostTracker) -> Effort:
+        """How much research this question gets (RESEARCH_EFFORT)."""
+        if self.mode == "build":  # a corpus needs every sub-question's pages
+            return "full"
+        if settings.research_effort != "auto":
+            return settings.research_effort
+        with span("effort"):
+            choice = await choose_effort(query, self.models.planner, cost)
+        log.info("effort %s: %s", choice.effort, choice.reason)
+        return choice.effort
 
     async def plan(self, query: str, cost: CostTracker) -> Plan:
         """The saved plan for this question, if there are saved plans; else the planner's."""

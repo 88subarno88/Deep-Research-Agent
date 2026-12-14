@@ -62,6 +62,8 @@ def result_payload(result: RunResult) -> dict:
         "trace_id": result.trace_id,
         # Reports written (MAX_ITERATIONS); the plan includes the later ones' gaps.
         "iterations": result.iterations,
+        # "single" (one search) or "full" (planned); RESEARCH_EFFORT.
+        "effort": result.effort,
     }
 
 
