@@ -208,3 +208,13 @@ def test_the_claim_check_is_summed_up_when_it_ran():
     line = check_summary({"counts": {"verified": 7, "cited": 2, "unverified": 1}})
     assert line.startswith("Claim check: 7 sentences confirmed")
     assert "2 given the citation" in line and "1 not confirmed" in line
+
+
+def test_progress_grows_with_each_round_of_gaps():
+    progress = Progress()
+    progress.on(Event(1, "plan_ready", {"subquestions": [{}]}))  # total 4
+    progress.on(Event(2, "worker_done", {"id": "q1", "n_chunks": 1}))
+    progress.on(Event(3, "synthesis_started", {"n_chunks": 1}))
+    gaps = progress.on(Event(4, "gaps_found", {"iteration": 2, "subquestions": [{}, {}]}))
+    assert gaps == (4.0, 7.0, "Iteration 2: 2 gap(s) to research")
+    assert progress.on(Event(5, "report_ready", {}))[:2] == (7.0, 7.0)

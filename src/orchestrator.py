@@ -20,11 +20,20 @@ while building a frozen corpus, "frozen" for benchmarks on one. `plans` maps a
 question to the plan saved when its corpus was built; such a question skips
 the planner, so every strategy researches exactly the same sub-questions.
 
+With MAX_ITERATIONS above 1 the run is a research loop: after each report, a
+gap finder (src/agents/gaps.py) lists what it still doesn't answer as new
+sub-questions; they are researched and the report is written again, until no
+gaps remain, MAX_TOTAL_SUBQUESTIONS is reached or the iterations run out.
+Every report before the last is kept as a draft, so one run shows what each
+iteration added.
+
 `run(query, on_event=...)` reports progress as it goes, for the API's live
 stream: `plan_ready` (the sub-questions), `worker_done` (one per sub-question,
-as each finishes), `synthesis_started`, then exactly one of `report_ready` or
-`error`. Each event carries the seconds since the run started. The handler may
-be sync or async; if it raises, the error is logged and the run carries on.
+as each finishes), `synthesis_started`, and, for each further iteration,
+`gaps_found` (its new sub-questions) followed by their `worker_done` events and
+another `synthesis_started`; then exactly one of `report_ready` or `error`.
+Each event carries the seconds since the run started. The handler may be sync
+or async; if it raises, the error is logged and the run carries on.
 """
 
 from __future__ import annotations
@@ -37,8 +46,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from src.agents.planner import Plan, plan_query
-from src.agents.synthesizer import Report, synthesize
+from src.agents.gaps import find_gaps
+from src.agents.planner import Plan, SubQuestion, plan_query
+from src.agents.synthesizer import Report, researched, synthesize
 from src.agents.verifier import load_nli, verify
 from src.agents.worker import (
     WORKER_MODES,
@@ -79,7 +89,14 @@ def default_strategy() -> str:
 _CLOSED_BOOK_PROMPT = (Path(__file__).parent / "agents" / "prompts" / "closed_book.txt").read_text()
 
 
-EVENT_TYPES = ("plan_ready", "worker_done", "synthesis_started", "report_ready", "error")
+EVENT_TYPES = (
+    "plan_ready",
+    "worker_done",
+    "synthesis_started",
+    "gaps_found",
+    "report_ready",
+    "error",
+)
 TERMINAL_EVENTS = ("report_ready", "error")
 
 
@@ -113,6 +130,17 @@ class _Emitter:
 
 
 @dataclass
+class Draft:
+    """A report written before the loop's last iteration."""
+
+    iteration: int  # 1: the report on the planner's sub-questions
+    report: Report
+    subquestions: int  # sub-questions researched so far
+    seconds: float  # since the run started
+    cost: dict  # the run's cost so far
+
+
+@dataclass
 class RunResult:
     query: str
     plan: Plan
@@ -123,6 +151,12 @@ class RunResult:
     error: str | None = None
     trace_id: str | None = None
     timings: dict = field(default_factory=dict)  # stage -> wall_s, busy_s, count
+    # Reports before the last iteration's, oldest first (MAX_ITERATIONS > 1).
+    drafts: list[Draft] = field(default_factory=list)
+
+    @property
+    def iterations(self) -> int:
+        return len(self.drafts) + 1
 
 
 class Orchestrator:
@@ -227,11 +261,54 @@ class Orchestrator:
                 ],
             )
             worker_results = await self.run_workers(plan, cost, emit)
-            await emit("synthesis_started", n_chunks=sum(len(wr.chunks) for wr in worker_results))
-            report = await synthesize(query, worker_results, self.models.synth, cost)
-            if settings.verify_claims:
-                report = await verify(report)
-            return RunResult(query, plan, worker_results, report, cost.summary(), self.strategy)
+            report = await self._write(query, worker_results, cost, emit)
+            drafts: list[Draft] = []
+            for iteration in range(2, settings.max_iterations + 1):
+                room = settings.max_total_subquestions - len(plan.subquestions)
+                with span("gaps", iteration=iteration):
+                    gaps = await find_gaps(
+                        query,
+                        report.text,
+                        researched(worker_results),
+                        self.models.planner,
+                        cost,
+                        max_gaps=min(settings.max_subquestions, room),
+                    )
+                if not gaps:
+                    break
+                drafts.append(
+                    Draft(
+                        iteration - 1,
+                        report,
+                        len(plan.subquestions),
+                        round(time.perf_counter() - emit.start, 3),
+                        cost.summary(),
+                    )
+                )
+                new = [
+                    SubQuestion(id=f"i{iteration}q{n}", question=gap.question)
+                    for n, gap in enumerate(gaps, 1)
+                ]
+                plan.subquestions.extend(new)
+                await emit(
+                    "gaps_found",
+                    iteration=iteration,
+                    subquestions=[
+                        {"id": sq.id, "question": sq.question, "reason": gap.reason}
+                        for sq, gap in zip(new, gaps, strict=True)
+                    ],
+                )
+                worker_results += await self.run_workers(Plan(subquestions=new), cost, emit)
+                report = await self._write(query, worker_results, cost, emit)
+            return RunResult(
+                query,
+                plan,
+                worker_results,
+                report,
+                cost.summary(),
+                self.strategy,
+                drafts=drafts,
+            )
         except BudgetExceeded as exc:
             return RunResult(
                 query,
@@ -242,6 +319,16 @@ class Orchestrator:
                 self.strategy,
                 error=str(exc),
             )
+
+    async def _write(
+        self, query: str, worker_results: list[WorkerResult], cost: CostTracker, emit: _Emitter
+    ) -> Report:
+        """The report on everything researched so far, claims checked if VERIFY_CLAIMS."""
+        await emit("synthesis_started", n_chunks=sum(len(wr.chunks) for wr in worker_results))
+        report = await synthesize(query, worker_results, self.models.synth, cost)
+        if settings.verify_claims:
+            report = await verify(report)
+        return report
 
     async def plan(self, query: str, cost: CostTracker) -> Plan:
         """The saved plan for this question, if there are saved plans; else the planner's."""

@@ -325,6 +325,13 @@ def _research(api: ResearchApi, question: str, strategy: str) -> dict:
             elif event.type == "synthesis_started":
                 status.update(label="Writing the report...", expanded=True)
                 st.write(f"Writing from {data['n_chunks']} passages ({data['t']:.0f} s)")
+            elif event.type == "gaps_found":
+                status.update(label="Researching the gaps...", expanded=True)
+                n = len(data["subquestions"])
+                st.write(f"**Iteration {data['iteration']}** ({data['t']:.0f} s): {n} gap(s)")
+                for sq in data["subquestions"]:
+                    st.caption(f"{sq['id']}: {sq['question']}")
+                bar = st.progress(0.0)
             elif event.type == "report_ready":
                 status.update(label=f"Done in {data['t']:.0f} s", state="complete", expanded=False)
             elif event.type == "error":

@@ -72,6 +72,11 @@ class Progress:
             message = f"{data.get('id', 'sub-question')} done: {outcome}"
         elif event.type == "synthesis_started":
             message = f"Writing the report from {data.get('n_chunks', 0)} passages"
+        elif event.type == "gaps_found":
+            gaps = data.get("subquestions", [])
+            if self.total is not None:  # each gap, and writing again
+                self.total += len(gaps) + 1
+            message = f"Iteration {data.get('iteration')}: {len(gaps)} gap(s) to research"
         elif event.type == "report_ready":
             message = "Report ready"
             if self.total is not None:  # the last step, whatever came before

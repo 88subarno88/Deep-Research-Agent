@@ -122,6 +122,12 @@ class Settings(BaseSettings):
 
     max_subquestions: int = 6
     max_corrective_retries: int = 1
+    # The research loop: after a report, a gap finder lists what it still
+    # doesn't answer; those are researched and the report is rewritten, up
+    # to MAX_ITERATIONS reports in all (1: no loop) and
+    # MAX_TOTAL_SUBQUESTIONS sub-questions across the iterations.
+    max_iterations: int = 1
+    max_total_subquestions: int = 12
     # A sub-question that depends on others gets its first search query
     # rewritten from what they found (one LLM call each). Off until the
     # benchmark shows it helps (README, "Dependency passing").
