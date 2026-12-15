@@ -64,6 +64,7 @@ from src.tools.search import (
 log = logging.getLogger(__name__)
 
 _GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader.txt").read_text()
+_DOCS_GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader_docs.txt").read_text()
 _PRIOR_PROMPT = (Path(__file__).parent / "prompts" / "query_rewrite.txt").read_text()
 
 # What a dependent sub-question's query rewrite sees of each prerequisite.
@@ -83,6 +84,19 @@ class GraderVerdict(BaseModel):
     sufficient: bool
     reasoning: str
     rewritten_query: str  # empty when sufficient
+
+
+class DocsVerdict(BaseModel):
+    """The grader's reply on the user's documents: the reason comes first.
+
+    A verdict written before its reason was almost always "insufficient" on
+    documents, where one page holds the answer and the rest is off-topic
+    (docs/adr/0010-own-documents.md).
+    """
+
+    reasoning: str
+    sufficient: bool
+    rewritten_query: str
 
 
 _warned: set[str] = set()
@@ -122,7 +136,7 @@ class WorkerResult:
     prior_query: str | None = None
     # The grader's last verdict on the chunks; None when nothing graded them
     # (frozen mode, a failed worker). The synthesizer is told which
-    # sub-questions the search found too little on.
+    # sub-questions the search may have missed.
     sufficient: bool | None = None
 
     @property
@@ -206,7 +220,7 @@ class Worker:
             if found.chunks and not result.sufficient:
                 # The documents may hold what the web lacked. Only the verdict
                 # is used; its rewritten query, written from both, goes nowhere.
-                grade = await self._grade(sub_question, result.chunks)
+                grade = await self._grade(sub_question, result.chunks, docs=True)
                 result.sufficient = grade.sufficient
         return result
 
@@ -217,7 +231,7 @@ class Worker:
         for attempt in range(settings.max_corrective_retries + 1):
             found = await self.retriever.retrieve(query, strategy=self.strategy, namespace="docs")
             result.chunks = _merge(found.chunks, result.chunks)
-            grade = await self._grade(sub_question, result.chunks)
+            grade = await self._grade(sub_question, result.chunks, docs=True)
             result.sufficient = grade.sufficient
             if grade.sufficient or attempt == settings.max_corrective_retries:
                 break
@@ -514,7 +528,11 @@ class Worker:
             return sub_question
         return reply.query.strip() or sub_question
 
-    async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> GraderVerdict:
+    async def _grade(
+        self, sub_question: str, chunks: list[Retrieved], docs: bool = False
+    ) -> GraderVerdict:
+        """Are these passages enough? `docs`: some come from the user's
+        documents, which get their own prompt, page titles and the reason first."""
         if not chunks:
             return GraderVerdict(
                 sufficient=False, reasoning="nothing retrieved", rewritten_query=sub_question
@@ -522,16 +540,27 @@ class Worker:
         # Whole passages: cut to 600 characters (about a third of a chunk), the
         # 7B called passages that answer the sub-question insufficient far
         # more often.
-        context = "\n\n".join(f"[{i + 1}] {c.content}" for i, c in enumerate(chunks))
+        if docs:
+            # The title names the document and page, which a page itself may
+            # not ("the project"); it says nothing about the subject on the web.
+            texts = [f"(from {c.source_title or c.source_url})\n{c.content}" for c in chunks]
+        else:
+            texts = [c.content for c in chunks]
+        context = "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(texts))
         prompt = (
             f"Today's date: {settings.today_iso()}\n\n"
             f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         )
         try:
             with span("grade"):
-                return await self.llm.generate_structured(
-                    prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
+                if not docs:
+                    return await self.llm.generate_structured(
+                        prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
+                    )
+                reply = await self.llm.generate_structured(
+                    prompt, DocsVerdict, system=_DOCS_GRADER_PROMPT, cost=self.cost
                 )
+                return GraderVerdict(**reply.model_dump())
         except BudgetExceeded:
             raise
         except Exception as exc:  # noqa: BLE001

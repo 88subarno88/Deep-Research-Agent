@@ -80,7 +80,9 @@ def _unique_chunks(worker_results) -> list[Retrieved]:
 # verdict on what was found for it (None: not graded).
 Researched = tuple[str, bool | None]
 
-NOT_FOUND = "(the search found too little on this)"
+# Worded so the writer still reads the passages: "the search found too little
+# on this" made the 7B deny facts it had been given (docs/adr/0010).
+NOT_FOUND = "(the search may have missed part of this: check the passages)"
 
 
 def researched(worker_results) -> list[Researched]:

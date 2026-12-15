@@ -673,7 +673,7 @@ requires-dist = [
     { name = "reportlab", marker = "extra == 'ui'", specifier = ">=4.0" },
     { name = "sentence-transformers", specifier = ">=6.0" },
     { name = "slowapi", specifier = ">=0.1.9" },
-    { name = "streamlit", marker = "extra == 'ui'", specifier = ">=1.33" },
+    { name = "streamlit", marker = "extra == 'ui'", specifier = ">=1.68" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]
 provides-extras = ["ui", "obs", "mcp"]

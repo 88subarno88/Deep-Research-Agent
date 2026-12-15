@@ -389,6 +389,10 @@ def _judges():
 SCOPES = {"Web": "web", "My documents": "docs", "Both": "both"}
 
 
+def _passages(n: int) -> str:
+    return f"{n} passage" + ("" if n == 1 else "s")
+
+
 def _documents(api: ResearchApi) -> None:
     """Upload, list and delete the user's documents."""
     with st.expander("My documents"):
@@ -403,6 +407,7 @@ def _documents(api: ResearchApi) -> None:
             type=[s.removeprefix(".") for s in SUFFIXES],
             accept_multiple_files=True,
             key=f"upload_{turn}",
+            max_upload_size=settings.max_upload_mb,  # the API's limit, not Streamlit's 200 MB
         )
         if files and st.button("Upload"):
             notes = []
@@ -410,7 +415,7 @@ def _documents(api: ResearchApi) -> None:
                 try:
                     with st.spinner(f"Reading {file.name}..."):
                         done = api.add_document(file.name, file.getvalue())
-                    note = f"{file.name}: {done['status']}, {done['chunks']} passages"
+                    note = f"{file.name}: {done['status']}, {_passages(done['chunks'])}"
                     if done["pages_without_text"]:
                         blank = f"{done['pages_without_text']} of {done['pages']}"
                         note += f"; {blank} pages have no text (scanned?) and were skipped"
@@ -429,7 +434,7 @@ def _documents(api: ResearchApi) -> None:
             return
         for doc in found:
             c1, c2 = st.columns([6, 1])
-            c1.text(f"{doc['name']} ({doc['chunks']} passages)")
+            c1.text(f"{doc['name']} ({_passages(doc['chunks'])})")
             if c2.button("Delete", key=f"delete_{doc['name']}"):
                 try:
                     api.delete_document(doc["name"])

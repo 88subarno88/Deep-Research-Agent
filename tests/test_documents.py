@@ -176,6 +176,26 @@ async def test_the_documents_can_settle_what_the_web_couldnt(fake_store, fake_em
     assert (await worker.run("What is the launch codename?")).sufficient is True
 
 
+@pytest.mark.parametrize("scope", ["web", "docs"])
+async def test_documents_are_graded_with_their_titles_and_the_reason_first(
+    scope, fake_store, fake_embedder, web
+):
+    # Asked for the verdict first, the 7B rejected 53 of 54 sets of passages
+    # from documents that held the answer (docs/adr/0010-own-documents.md).
+    worker = await _worker(fake_store, fake_embedder, scope, lambda p: GRADE_SUFFICIENT)
+    await worker.run("What is the launch codename?")
+    grades = [c for c in worker.llm.calls if "Retrieved context:" in c["prompt"]]
+    assert grades
+    for call in grades:
+        first_field = next(iter(call["schema"]["properties"]))
+        if scope == "docs":
+            assert call["system"] == worker_module._DOCS_GRADER_PROMPT
+            assert "(from plan.md)" in call["prompt"] and first_field == "reasoning"
+        else:
+            assert call["system"] == worker_module._GRADER_PROMPT
+            assert "(from " not in call["prompt"] and first_field == "sufficient"
+
+
 @pytest.mark.parametrize(("strategy", "mode"), [("closed_book", "live"), ("hybrid", "frozen")])
 async def test_documents_need_a_live_run_with_retrieval(strategy, mode, fake_store, fake_embedder):
     orch = Orchestrator(
