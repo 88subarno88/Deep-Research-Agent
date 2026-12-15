@@ -400,18 +400,22 @@ def _documents(api: ResearchApi) -> None:
             "PDF, Markdown or text. They are stored in the agent's database, and only searched "
             "when you choose them. Everyone who can open this app can read them."
         )
-        # A new key after each upload empties the box, or every rerun would upload again.
+        # Files are uploaded as soon as they are chosen: with a separate button
+        # (labelled like the box's own), files left in the box looked uploaded.
+        # A new key after each upload empties the box, or every rerun would
+        # upload them again.
         turn = st.session_state.setdefault("upload_turn", 0)
         files = st.file_uploader(
-            "Add files",
+            "Add files (they are uploaded as soon as you choose them)",
             type=[s.removeprefix(".") for s in SUFFIXES],
             accept_multiple_files=True,
             key=f"upload_{turn}",
             max_upload_size=settings.max_upload_mb,  # the API's limit, not Streamlit's 200 MB
         )
-        if files and st.button("Upload"):
+        if files:
             notes = []
-            for file in files:
+            # The same file chosen twice is uploaded once.
+            for file in {f.name: f for f in files}.values():
                 try:
                     with st.spinner(f"Reading {file.name}..."):
                         done = api.add_document(file.name, file.getvalue())
