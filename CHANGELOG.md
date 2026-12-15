@@ -27,6 +27,9 @@ each choice was made is in the [ADRs](docs/adr/README.md).
   Documents live in their own namespace with their own vector index, and no
   web query is ever written from their text. PDF passages cite their page.
   `API_DOCUMENTS=false` turns them off; the Docker image does.
+- **The plan as a live diagram** in the UI: sub-questions in the waves they
+  run in, arrows for dependencies, and each box going from waiting to
+  searching to done with its passages and time.
 
 ### Changed
 - **The claim check is on by default** (`VERIFY_CLAIMS`); the Docker image,

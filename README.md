@@ -1321,8 +1321,10 @@ instead (headless `claude -p`, with no tools, settings or project files).
 ```bash
 streamlit run app/streamlit_app.py
 ```
-"Ask a question" sends the question to the API (`API_URL`) and shows the plan
-and each sub-question as they finish, then the report, its sources and the
+"Ask a question" sends the question to the API (`API_URL`) and draws the plan
+as a diagram that fills in as the agent works: the sub-questions in the waves
+they run in, arrows for what each one needs, each box's passages and time
+([app/plan_graph.py](app/plan_graph.py)). Then the report, its sources and the
 seconds each stage took. "Time and cost" compares saved runs stage by stage.
 
 **8. Optional — see where the time goes.** Each question is one OpenTelemetry

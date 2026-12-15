@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import streamlit as st
+import streamlit.components.v1 as components
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -22,6 +23,7 @@ from reportlab.platypus import (
 )
 
 from app.api_client import ApiError, ResearchApi, passages_from, visitor_ip
+from app.plan_graph import PlanGraph
 from evals import compare, timing
 from evals.generate import RUNS_DIR, read_outputs
 from evals.judge import RESULTS_DIR
@@ -305,6 +307,13 @@ def _research(api: ResearchApi, question: str, strategy: str, scope: str = "web"
     job = api.submit(question, strategy, client_ip, scope)
     with st.status("Queued...", expanded=True) as status:
         bar = None
+        graph, drawing = None, None
+
+        def draw() -> None:
+            html, height = graph.render()
+            with drawing.container():
+                components.html(html, height=height)
+
         for event in api.events(job["id"]):
             data = event.data
             if event.type == "plan_ready":
@@ -314,18 +323,25 @@ def _research(api: ResearchApi, question: str, strategy: str, scope: str = "web"
                 n = len(data["subquestions"])
                 steps = "one search" if data.get("effort") == "single" else f"{n} sub-questions"
                 st.write(f"**Plan** ({data['t']:.0f} s): {steps}")
-                for sq in data["subquestions"]:
-                    after = f" (after {', '.join(sq['depends_on'])})" if sq["depends_on"] else ""
-                    st.caption(f"{sq['id']}: {sq['question']}{after}")
+                # The plan as a diagram that fills in as each sub-question finishes.
+                graph, drawing = PlanGraph(question, data["subquestions"]), st.empty()
+                draw()
                 bar = st.progress(0.0)
             elif event.type == "worker_done":
                 if bar is not None:
                     bar.progress(data["done"] / data["total"])
                 found = f"{data['n_chunks']} passages from {passages_from(data)}"
-                outcome = "failed" if data["failed"] else found
-                st.write(f"{data['id']} done ({data['t']:.0f} s): {outcome}")
+                if graph is not None and data["id"] in graph:
+                    graph.worker_done(data)
+                    draw()
+                else:  # a research-loop round's sub-question
+                    outcome = "failed" if data["failed"] else found
+                    st.write(f"{data['id']} done ({data['t']:.0f} s): {outcome}")
             elif event.type == "synthesis_started":
                 status.update(label="Writing the report...", expanded=True)
+                if graph is not None:
+                    graph.writing(data["n_chunks"])
+                    draw()
                 st.write(f"Writing from {data['n_chunks']} passages ({data['t']:.0f} s)")
             elif event.type == "gaps_found":
                 status.update(label="Researching the gaps...", expanded=True)
@@ -335,8 +351,14 @@ def _research(api: ResearchApi, question: str, strategy: str, scope: str = "web"
                     st.caption(f"{sq['id']}: {sq['question']}")
                 bar = st.progress(0.0)
             elif event.type == "report_ready":
+                if graph is not None:
+                    graph.finished(data["t"])
+                    draw()
                 status.update(label=f"Done in {data['t']:.0f} s", state="complete", expanded=False)
             elif event.type == "error":
+                if graph is not None:
+                    graph.failed()
+                    draw()
                 status.update(label="Failed", state="error")
     job = api.job(job["id"])
     if job["status"] != "done":
