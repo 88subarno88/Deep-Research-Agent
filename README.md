@@ -75,7 +75,7 @@ labels yet.
   as server-sent events: the plan after **4.8 s** (median), the report after
   **44 s** (p95 90 s) ([details](docs/report.md#cost-and-latency)).
 - **Claude Code can use it as a tool.** An MCP server exposes `research`,
-  `search_memory` and `get_sources`; a research call streams its progress to
+  `search_memory`, `get_sources` and `list_documents`; a research call streams its progress to
   the host and returns the cited report ([setup](docs/mcp.md)).
 - **Passing findings between sub-questions isn't a proven win, so it's off by
   default.** Rewriting a dependent sub-question's query from what earlier ones
@@ -93,6 +93,12 @@ labels yet.
   from 81 s to 65 s, but those answers cite the original paper or docs less
   often. It's an option, not the default
   ([details](#how-much-research-a-question-needs)).
+- **It researches your own documents too, and keeps them from search engines.** Upload
+  PDF, Markdown or text files and ask about them, about the web, or both;
+  answers cite the file and page. Nothing from a document is ever used to
+  write a web query, and its own vector index finds it where a shared one
+  found nothing for 243 of 254 questions
+  ([details](#your-own-documents)).
 
 The whole pipeline runs **locally** on one 6 GB laptop GPU, so the agent costs
 nothing in API fees. [What was wrong with the old numbers](#what-was-wrong-with-the-old-numbers)
@@ -593,6 +599,39 @@ come from `python -m evals.effort report` on
 [evals/results/effort/](evals/results/effort/) and round 1 of
 [evals/results/iterations/](evals/results/iterations/).
 
+### Your own documents
+
+Upload PDF, Markdown or text files (`PUT /documents/<name>`, or "My documents"
+in the UI) and choose what a question reads: `web` (the default), `docs` or
+`both` ([ADR 0010](docs/adr/0010-own-documents.md)). A PDF is read page by
+page, so the report cites "report.pdf, page 3".
+
+- **Documents never reach a search engine.** `docs` makes no web call at
+  all. `both` does its web research first without seeing the documents, then
+  adds their passages; no web query is ever written from a document's text,
+  and tests check each way it could be. They do reach the models: with the
+  local 7B they stay on the machine, with a cloud model (`SYNTH_MODEL`) its
+  provider sees the passages, as it sees any prompt.
+- **They have their own vector index.** With one index for web pages and
+  documents, a search for the 59 chunks of a few documents beside corpus
+  v1's 22,590 web chunks returned nothing for 243 of 254 sub-questions: HNSW
+  searches first and filters after. With a partial index per namespace it
+  returns 5 every time, and web search is unchanged.
+- **The grader needed its own prompt.** Told to reject off-topic passages,
+  the local 7B rejected documents that held the answer 53 times out of 54,
+  because in a few documents only one page answers. With a prompt for
+  documents, page titles and the reason asked before the verdict, it accepts
+  45 of 54 and wrongly accepts 3 of 24 it should reject.
+- **And the writer needed a gentler warning.** Told a sub-question's search
+  "found too little", the 7B denied facts it had been given: 42 of 54 right
+  answers against 51 without the mark. "The search may have missed part of
+  this: check the passages" keeps 51.
+
+Those two tests are a one-off check: 26 questions on 10 documents (this
+project's ADRs and a made-up design document), each answered 3 times and
+scored by pattern. There are no accounts, so anyone who can reach the API can
+read the documents: the Docker image turns them off (`API_DOCUMENTS=false`).
+
 ### How far to trust the judge
 
 Fifty of the benchmark's answers (one per question, every strategy and
@@ -711,7 +750,7 @@ against its own measurements. What changed:
 - **Retries keep what the first attempt found.** In the 11 live runs, 98 of
   111 retried sub-questions still failed grading, and the retry's passages
   replaced the first attempt's. Now they are merged, and the writer is told
-  which sub-questions the search found too little on.
+  which sub-questions the search may have missed.
 - **The prompts carry more context.** The writer sees the sub-questions; every
   agent is told today's date (a benchmark on a frozen corpus gives the
   corpus's build date); the planner asks for only as many sub-questions as
@@ -738,8 +777,9 @@ The new prompt has one run, the first round of
 [the research loop's](#more-rounds-of-research): correctness 0.71 and
 faithfulness 0.85, against 0.69 and 0.87 for the verified 7B before. That
 isn't a controlled comparison, but nothing broke. The arXiv texts haven't been
-measured, nor has the "found too little" mark, which only live runs produce: in a first live test the 7B opened by saying the passages
-didn't cover a sub-question, then answered it from them.
+measured. The "found too little" mark, which only live runs produce, made the
+7B deny facts it had been given; it was reworded in S23
+([your own documents](#your-own-documents)).
 
 ## Limitations
 
@@ -761,6 +801,8 @@ the full list.
   their rate is for a page that reached the writer.
 - **No public demo**: no free host fits the GPU and database
   ([why](docs/deploy.md#why-there-is-no-public-url)).
+- **Uploaded documents have no owner.** Without accounts, everyone who can
+  reach the API shares them, and scanned PDFs need OCR, which isn't there.
 
 ---
 
@@ -961,7 +1003,7 @@ the same chunks.
 5. **Synthesize.** The synthesizer writes the final cited report using only the
    retrieved context, fenced as data with any planted orders removed; links
    that aren't sources are removed from the report. It sees the sub-questions,
-   marked where the search found too little, and today's date.
+   marked where the search may have missed something, and today's date.
 6. **Check claims.** Each sentence is checked against the passages and a
    missing citation is added where one entails it (`VERIFY_CLAIMS`, on by
    default).
@@ -993,7 +1035,7 @@ deep-research-agent/
 │   ├── claims.py              # answer -> sentences, citation markers (code, not LLM)
 │   │
 │   ├── api/                   # the research API (make api; ADR 0005)
-│   │   ├── app.py             # FastAPI: POST /research, GET /research/{id}, SSE /stream, /memory/search
+│   │   ├── app.py             # FastAPI: POST /research, GET /research/{id}, SSE /stream, /memory/search, /documents
 │   │   ├── runner.py          # background jobs, a bounded number at a time
 │   │   └── jobs.py            # jobs and their progress events in Postgres
 │   │
@@ -1019,6 +1061,7 @@ deep-research-agent/
 │   │   └── prompts/           # the system prompts, as plain .txt files
 │   │       ├── planner.txt
 │   │       ├── worker_grader.txt
+│   │       ├── worker_grader_docs.txt     # the grader for the user's documents (ADR 0010)
 │   │       ├── gap_finder.txt
 │   │       ├── effort.txt
 │   │       ├── synthesizer.txt
@@ -1027,7 +1070,8 @@ deep-research-agent/
 │   │
 │   ├── memory/
 │   │   ├── chunker.py         # splits text into overlapping chunks
-│   │   ├── store.py           # pgvector: save chunks, vector + keyword search
+│   │   ├── store.py           # pgvector: save chunks, vector + keyword search, per namespace
+│   │   ├── documents.py       # the user's files: PDF page by page, Markdown, text (ADR 0010)
 │   │   ├── retrieval.py       # the 3 strategies: dense / hybrid / rerank
 │   │   ├── migrate.py         # applies the numbered SQL migrations at startup
 │   │   └── migrations/        # 001_init.sql, ...: tables (sources, documents, chunks)
@@ -1067,7 +1111,7 @@ deep-research-agent/
 │
 ├── app/
 │   ├── streamlit_app.py       # ask via the API with live progress; benchmark; time and cost
-│   ├── mcp_server.py          # MCP tools for Claude Code etc.: research, search_memory, get_sources
+│   ├── mcp_server.py          # MCP tools for Claude Code etc.: research, search_memory, get_sources, list_documents
 │   └── api_client.py          # API clients (sync, async): SSE parsing, reconnect with Last-Event-ID
 │
 ├── tests/
@@ -1078,6 +1122,7 @@ deep-research-agent/
 │   ├── test_claims.py         # sentence splitting, citation markers
 │   ├── test_verifier.py       # what the verifier confirms, adds and leaves; GPU memory fallbacks
 │   ├── test_guard.py          # which sentences strip removes and keeps; link filter; passage tags
+│   ├── test_documents.py      # reading files; documents never reach a web query
 │   ├── test_injection_eval.py # canary scoring, Wilson, McNemar, the results table
 │   ├── test_injection_gate.py # CI gate: the suite with the echo writer, against the recorded run
 │   ├── test_judge.py          # judge metrics with a scripted judge
@@ -1134,6 +1179,7 @@ deep-research-agent/
 | Reranker         | `bge-reranker-base` cross-encoder (local)           |
 | Vector store     | **pgvector** on Postgres                            |
 | Web tools        | Tavily, Wikipedia API, arXiv API, httpx + BeautifulSoup, Jina Reader |
+| Your documents   | `pypdf` (BSD) for PDFs, page by page; Markdown and text as UTF-8 ([ADR 0010](docs/adr/0010-own-documents.md)) |
 | Evaluation       | custom LLM-as-judge + deterministic citation check  |
 | API              | **FastAPI**, server-sent events, jobs in Postgres, slowapi rate limits |
 | UI               | Streamlit, as a client of the API                   |
@@ -1219,6 +1265,17 @@ further round sends `gaps_found`, then its own `worker_done` events and
 `synthesis_started`. Jobs run one at a time by default
 (one GPU); each client IP may ask 5 questions a minute and 50 a day, of at most
 500 characters (`API_*` settings in `.env.example`).
+
+To research your own files, upload them and give the question a scope:
+`web` (the default), `docs` (the files only, no web at all) or `both`.
+`worker_done` events say how many passages came from each.
+```bash
+curl -T report.pdf localhost:8000/documents/report.pdf      # PDF, .md or .txt, up to 20 MB
+curl -s localhost:8000/documents                             # what's uploaded
+curl -s -X POST localhost:8000/research -H 'content-type: application/json' \
+     -d '{"question": "What does the report recommend?", "scope": "docs"}'
+curl -s -X DELETE localhost:8000/documents/report.pdf
+```
 
 With the API running, Claude Code (or Claude Desktop, Cursor) can call the
 agent as an MCP tool ([docs/mcp.md](docs/mcp.md)):

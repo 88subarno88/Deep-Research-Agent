@@ -20,6 +20,13 @@ each choice was made is in the [ADRs](docs/adr/README.md).
   correct as the full research and 20% faster, but cites original sources less
   often, so it stays an option. `evals/effort.py` scores it against always
   doing either and against chance.
+- **Research over the user's own documents** (PDF, Markdown, text):
+  `PUT /documents/{name}`, a "My documents" section in the UI, and a `scope`
+  of `web`, `docs` or `both` on questions, memory search and the MCP tools,
+  with a new `list_documents` tool ([ADR 0010](docs/adr/0010-own-documents.md)).
+  Documents live in their own namespace with their own vector index, and no
+  web query is ever written from their text. PDF passages cite their page.
+  `API_DOCUMENTS=false` turns them off; the Docker image does.
 
 ### Changed
 - **The claim check is on by default** (`VERIFY_CLAIMS`); the Docker image,
@@ -31,7 +38,12 @@ each choice was made is in the [ADRs](docs/adr/README.md).
   `MEMORY_MAX_AGE_DAYS` (7), and only if the grader finds them sufficient.
 - The grader reads whole passages, not their first 600 characters.
 - A corrective retry's passages are added to the first attempt's; the writer
-  is told which sub-questions the search found too little on.
+  is told which sub-questions the search may have missed. The mark first
+  said "the search found too little on this", which made the 7B deny facts
+  it had been given (42 of 54 right answers against 51).
+- Passages from the user's documents are graded with their own prompt, page
+  titles and the reason before the verdict: the web grader accepted 1 of 54
+  sets of document passages that held the answer, this one 45.
 - The writer sees the sub-questions; every agent is told today's date
   (`TODAY`; a frozen-corpus benchmark uses the corpus's build date). The
   planner asks for only as many sub-questions as needed, up to
