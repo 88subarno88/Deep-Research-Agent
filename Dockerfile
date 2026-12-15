@@ -60,7 +60,8 @@ ENV PATH=/venv/bin:$PATH \
     EMBEDDING_DEVICE=cpu \
     RERANKER_DEVICE=cpu \
     DEFAULT_STRATEGY=hybrid \
-    VERIFY_CLAIMS=false
+    VERIFY_CLAIMS=false \
+    API_DOCUMENTS=false
 USER app
 EXPOSE 8000 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

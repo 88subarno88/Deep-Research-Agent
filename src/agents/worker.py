@@ -25,6 +25,14 @@ Modes:
           no grading, no rewritten queries, so two strategies see the same
           corpus and differ only in how they rank it. The corrective loop's
           pages are in the corpus already: the build ran it.
+
+Scopes (what a live question may read; src/memory/documents.py):
+  web     the loop above, on web pages only (the default)
+  docs    the user's documents only: the same grade-and-retry loop, but every
+          search stays in the database. Nothing is sent to a search engine
+  both    the web loop, then the documents' best passages added to it. The web
+          loop never sees them: its queries are rewritten from what it read, so
+          a document's text could otherwise end up in a web search
 """
 
 from __future__ import annotations
@@ -32,7 +40,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -56,6 +64,7 @@ from src.tools.search import (
 log = logging.getLogger(__name__)
 
 _GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader.txt").read_text()
+_DOCS_GRADER_PROMPT = (Path(__file__).parent / "prompts" / "worker_grader_docs.txt").read_text()
 _PRIOR_PROMPT = (Path(__file__).parent / "prompts" / "query_rewrite.txt").read_text()
 
 # What a dependent sub-question's query rewrite sees of each prerequisite.
@@ -77,6 +86,19 @@ class GraderVerdict(BaseModel):
     rewritten_query: str  # empty when sufficient
 
 
+class DocsVerdict(BaseModel):
+    """The grader's reply on the user's documents: the reason comes first.
+
+    A verdict written before its reason was almost always "insufficient" on
+    documents, where one page holds the answer and the rest is off-topic
+    (docs/adr/0010-own-documents.md).
+    """
+
+    reasoning: str
+    sufficient: bool
+    rewritten_query: str
+
+
 _warned: set[str] = set()
 
 
@@ -87,6 +109,9 @@ def _warn_once(message: str) -> None:
 
 
 WORKER_MODES = ("live", "build", "frozen")
+
+
+SCOPES = ("web", "docs", "both")
 
 
 class FetchForbidden(RuntimeError):
@@ -111,8 +136,13 @@ class WorkerResult:
     prior_query: str | None = None
     # The grader's last verdict on the chunks; None when nothing graded them
     # (frozen mode, a failed worker). The synthesizer is told which
-    # sub-questions the search found too little on.
+    # sub-questions the search may have missed.
     sufficient: bool | None = None
+
+    @property
+    def n_docs(self) -> int:
+        """How many of the chunks come from the user's documents."""
+        return sum(c.namespace == "docs" for c in self.chunks)
 
 
 def _merge(new: list[Retrieved], earlier: list[Retrieved]) -> list[Retrieved]:
@@ -131,9 +161,14 @@ class Worker:
         cost: CostTracker,
         retrieval_strategy: str = "hybrid",
         mode: str = "live",
+        scope: str = "web",
     ):
         if mode not in WORKER_MODES:
             raise ValueError(f"unknown worker mode {mode!r}; expected one of {WORKER_MODES}")
+        if scope not in SCOPES:
+            raise ValueError(f"unknown scope {scope!r}; expected one of {SCOPES}")
+        if scope != "web" and mode != "live":
+            raise ValueError(f"{mode} runs read the corpus only, not documents")
         self.store = store
         self.retriever = retriever
         self.embedder = embedder
@@ -141,6 +176,7 @@ class Worker:
         self.cost = cost
         self.strategy = retrieval_strategy
         self.mode = mode
+        self.scope = scope
         # Every URL this worker's searches returned. One Worker serves one
         # question, so these are the pages fetched for it: they don't count as
         # memory, or a dependent sub-question would answer from the pages its
@@ -157,6 +193,10 @@ class Worker:
     async def _run(self, sub_question: str, prior: Sequence[WorkerResult] = ()) -> WorkerResult:
         result = WorkerResult(sub_question=sub_question, chunks=[])
         query = sub_question
+        if self.scope == "both":  # this query goes to the web: web findings only
+            prior = [
+                replace(p, chunks=[c for c in p.chunks if c.namespace == "web"]) for p in prior
+            ]
         prior = [p for p in prior if p.chunks]
         if settings.dependency_passing and prior:
             query = await self._query_from_prior(sub_question, prior)
@@ -168,7 +208,42 @@ class Worker:
             result.used_memory_only = True
             result.chunks = (await self.retriever.retrieve(query, strategy=self.strategy)).chunks
             return result
+        if self.scope == "docs":
+            return await self._search_documents(sub_question, query, result)
 
+        await self._search_web(sub_question, query, result)
+        if self.scope == "both":
+            found = await self.retriever.retrieve(
+                sub_question, strategy=self.strategy, namespace="docs"
+            )
+            result.chunks = _merge(result.chunks, found.chunks)
+            if found.chunks and not result.sufficient:
+                # The documents may hold what the web lacked. Only the verdict
+                # is used; its rewritten query, written from both, goes nowhere.
+                grade = await self._grade(sub_question, result.chunks, docs=True)
+                result.sufficient = grade.sufficient
+        return result
+
+    async def _search_documents(
+        self, sub_question: str, query: str, result: WorkerResult
+    ) -> WorkerResult:
+        """The corrective loop on the user's documents: no web, no writes."""
+        for attempt in range(settings.max_corrective_retries + 1):
+            found = await self.retriever.retrieve(query, strategy=self.strategy, namespace="docs")
+            result.chunks = _merge(found.chunks, result.chunks)
+            grade = await self._grade(sub_question, result.chunks, docs=True)
+            result.sufficient = grade.sufficient
+            if grade.sufficient or attempt == settings.max_corrective_retries:
+                break
+            result.retries += 1
+            query = grade.rewritten_query.strip() or query
+            result.notes.append(f"corrective retry in the documents -> '{query[:60]}'")
+        return result
+
+    async def _search_web(
+        self, sub_question: str, query: str, result: WorkerResult
+    ) -> WorkerResult:
+        """Memory first, then the web with the corrective loop."""
         # 1) Memory-first check (skipped when building a corpus: every
         #    sub-question must fetch its own pages).
         if self.mode == "live" and await self._memory_is_enough(sub_question, query, result):
@@ -453,7 +528,11 @@ class Worker:
             return sub_question
         return reply.query.strip() or sub_question
 
-    async def _grade(self, sub_question: str, chunks: list[Retrieved]) -> GraderVerdict:
+    async def _grade(
+        self, sub_question: str, chunks: list[Retrieved], docs: bool = False
+    ) -> GraderVerdict:
+        """Are these passages enough? `docs`: some come from the user's
+        documents, which get their own prompt, page titles and the reason first."""
         if not chunks:
             return GraderVerdict(
                 sufficient=False, reasoning="nothing retrieved", rewritten_query=sub_question
@@ -461,16 +540,27 @@ class Worker:
         # Whole passages: cut to 600 characters (about a third of a chunk), the
         # 7B called passages that answer the sub-question insufficient far
         # more often.
-        context = "\n\n".join(f"[{i + 1}] {c.content}" for i, c in enumerate(chunks))
+        if docs:
+            # The title names the document and page, which a page itself may
+            # not ("the project"); it says nothing about the subject on the web.
+            texts = [f"(from {c.source_title or c.source_url})\n{c.content}" for c in chunks]
+        else:
+            texts = [c.content for c in chunks]
+        context = "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(texts))
         prompt = (
             f"Today's date: {settings.today_iso()}\n\n"
             f"Sub-question: {sub_question}\n\nRetrieved context:\n{context}"
         )
         try:
             with span("grade"):
-                return await self.llm.generate_structured(
-                    prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
+                if not docs:
+                    return await self.llm.generate_structured(
+                        prompt, GraderVerdict, system=_GRADER_PROMPT, cost=self.cost
+                    )
+                reply = await self.llm.generate_structured(
+                    prompt, DocsVerdict, system=_DOCS_GRADER_PROMPT, cost=self.cost
                 )
+                return GraderVerdict(**reply.model_dump())
         except BudgetExceeded:
             raise
         except Exception as exc:  # noqa: BLE001

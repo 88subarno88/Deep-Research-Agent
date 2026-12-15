@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 
 from app.api_client import ResearchApi
@@ -16,7 +18,8 @@ STREAM = (
 
 def handler(request: httpx.Request) -> httpx.Response:
     if request.method == "POST":
-        assert request.read() == b'{"question":"What is RRF?","strategy":"rerank"}'
+        body = json.loads(request.read())
+        assert body == {"question": "What is RRF?", "strategy": "rerank", "scope": "web"}
         return httpx.Response(202, json={"id": JOB})
     if request.url.path.endswith("/stream"):
         return httpx.Response(200, text=STREAM)

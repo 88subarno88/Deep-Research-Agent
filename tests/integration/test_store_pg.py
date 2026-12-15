@@ -10,11 +10,13 @@ import pytest
 from src.agents.planner import Plan
 from src.agents.worker import Worker
 from src.memory.chunker import Chunk
+from src.memory.documents import add_document
 from src.memory.retrieval import Retriever
 from src.memory.store import EmbeddingModelMismatch
 from src.observability import CostTracker
 from tests.fakes import GRADE_SUFFICIENT, FakeEmbedder, FakeLLM
 from tests.integration.conftest import INTEGRATION
+from tests.pdfs import make_pdf
 
 pytestmark = INTEGRATION
 
@@ -191,3 +193,51 @@ async def test_frozen_mode_answers_from_pgvector_without_the_web(pg_store, monke
     assert ids and ids == [c.chunk_id for c in second.worker_results[0].chunks]
     assert first.worker_results[0].chunks[0].source_url == "https://rrf.example"
     assert first.cost["tool_calls"] == 0 and first.error is None
+
+
+# ---- the user's documents ----
+
+
+async def test_documents_and_web_pages_are_searched_apart(pg_store):
+    await _upsert(pg_store, "https://a.example", "The launch is public.")
+    stored = await add_document(
+        pg_store, embedder, "plan.pdf", make_pdf("The launch is secret.", "Ship in May.")
+    )
+    assert (stored.status, stored.chunks) == ("inserted", 2)
+    vector = embedder.embed_query("the launch")
+    for search in (
+        lambda ns: pg_store.dense_search(vector, 5, ns),
+        lambda ns: pg_store.keyword_search("launch", 5, ns),
+    ):
+        assert {c.source_url for c in await search("web")} == {"https://a.example"}
+        docs = await search("docs")
+        assert docs[0].source_url == "upload://plan.pdf#page=1" and docs[0].namespace == "docs"
+    assert [c.namespace for c in await pg_store.dense_search(vector, 5)] == ["web"]  # the default
+
+    [listed] = await pg_store.list_documents()
+    assert (listed["name"], listed["chunks"]) == ("plan.pdf", 2)
+    assert not await pg_store.delete_document("https://a.example")  # not a document
+    assert await pg_store.delete_document(stored.url)
+    assert await pg_store.count_chunks() == 1
+
+
+async def test_a_url_stays_in_its_namespace(pg_store):
+    await add_document(pg_store, embedder, "a.md", b"mine")
+    with pytest.raises(ValueError, match="another namespace"):
+        await _upsert(pg_store, "upload://a.md", "a web page posing as it")
+    with pytest.raises(ValueError, match="unknown namespace"):
+        await pg_store.dense_search(embedder.embed_query("x"), 5, "docs' OR true --")
+
+
+async def test_a_few_documents_are_found_among_many_web_chunks(pg_store):
+    # One HNSW index for both would find the nearest web chunks and filter
+    # them all out. Every web chunk here is nearer to the query than the
+    # document is, and there are more of them than the index looks at.
+    texts = [f"launch plan {i}" for i in range(400)]
+    await _upsert(pg_store, "https://a.example", *texts)
+    await add_document(pg_store, embedder, "a.md", b"launch budget of the whole northern team")
+    async with (await pg_store.connect()).acquire() as conn:
+        await conn.execute("ANALYZE chunks")
+    for _ in range(8):  # past the point where Postgres may switch to a cached plan
+        found = await pg_store.dense_search(embedder.embed_query("launch plan"), 5, "docs")
+        assert [c.source_url for c in found] == ["upload://a.md"]

@@ -161,3 +161,36 @@ def test_a_refused_question_shows_the_apis_reason(api):
     app = AppTest.from_file(str(APP), default_timeout=30).run()
     app.button[0].click().run()
     assert any("try again in 42 s" in e.value for e in app.error)
+
+
+def test_a_question_can_be_asked_of_the_users_documents(api):
+    asked = []
+
+    def handler(request):
+        if request.url.path == "/strategies":
+            strategies = {"strategies": ["hybrid"], "default": "hybrid", "documents": True}
+            return httpx.Response(200, json=strategies)
+        if request.url.path == "/documents":
+            docs = [{"name": "plan.pdf", "chunks": 3, "added_at": "2026-12-15T00:00:00"}]
+            return httpx.Response(200, json={"documents": docs})
+        if request.method == "POST":
+            asked.append(json.loads(request.read()))
+        if request.url.path == f"/research/{JOB}":
+            sources = ["upload://plan.pdf#page=2"]
+            return httpx.Response(
+                200, json=DONE | {"result": DONE["result"] | {"sources": sources}}
+            )
+        return fake_api(request)
+
+    api.handler = staticmethod(handler)
+    app = AppTest.from_file(str(APP), default_timeout=30).run()
+    assert not app.exception
+    assert app.radio[0].value == "Web"  # documents are only read when asked for
+    assert any("plan.pdf (3 passages)" in t.value for t in app.text)
+
+    app.radio[0].set_value("My documents")
+    next(b for b in app.button if b.label == "Research").click().run()
+
+    assert not app.exception and not app.error
+    assert asked[0]["scope"] == "docs"
+    assert any("[1] plan.pdf, page 2" in m.value for m in app.markdown)

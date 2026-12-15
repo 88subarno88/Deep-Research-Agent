@@ -5,7 +5,7 @@ research it.
 
 A gap is a part of the original question the draft leaves out, answers only
 vaguely, or says the sources don't cover. Sub-questions marked "the search
-found too little on this" are likely gaps; search for them in other words.
+may have missed part of this" are likely gaps; search for them in other words.
 
 Rules:
 - At most {max_gaps} new sub-questions; none if the draft answers the

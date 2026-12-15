@@ -160,6 +160,29 @@ runs showed no measurable change in answer quality, and the echo run is now
 a CI gate ([details](../README.md#injection-attacks),
 [ADR 0007](adr/0007-injection-defences.md)).
 
+## The user's own documents
+
+The agent can also research files the user uploads, alone or with the web.
+The design rule was that no web query may be written from a document's text,
+so a documents-only question makes no web call, and a question over both
+does its web research before it sees the documents. Each way the text could
+leak into a query has a test, and each test fails when its protection is
+removed.
+
+Two things broke that no unit test would have caught. Documents shared
+the web pages' vector index, and HNSW filters after it searches, so beside
+corpus v1 a documents search returned nothing for 243 of 254 sub-questions;
+each namespace now has its own index. And the first live question got a
+wrong answer: the report said the document didn't give a number that its
+page 2 states. The grader, told to reject off-topic passages, rejected
+documents that held the answer 53 times out of 54, because in a few
+documents only one page answers; the writer, told the search "found too
+little", believed it over the passages. A grader prompt for documents, with
+page titles and the reason before the verdict, accepts 45 of 54, and a
+gentler mark keeps the writer's right answers at 51 of 54 instead of 42
+([details](../README.md#your-own-documents),
+[ADR 0010](adr/0010-own-documents.md)).
+
 ## Cost and latency
 
 The agent runs entirely on a local model, so it costs nothing in API fees. The
@@ -307,6 +330,10 @@ A few things that were real work beyond the core RAG logic:
 - **An agent other agents can use.** An MCP server gives Claude Code research,
   memory search and sources as tools. It is a client of the API, so the GPU
   and the job queue stay in one place ([ADR 0006](adr/0006-mcp-server.md)).
+- **Private documents beside public pages.** A namespace per source with a
+  partial vector index each, uploads that a browser on another site can't
+  send, and tests that a document's words never reach a web query
+  ([ADR 0010](adr/0010-own-documents.md)).
 - **Gates in CI.** Retrieval scores on a mini corpus, and the injection suite
   with the echo writer, must not get worse than their recorded runs.
 

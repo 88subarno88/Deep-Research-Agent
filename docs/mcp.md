@@ -7,9 +7,17 @@ the research API, so the API runs the questions and the server only relays them
 
 | Tool | What it does | Time |
 |---|---|---|
-| `research(question, strategy?)` | Plans, searches the web and memory, and returns a report whose claims cite numbered sources, plus the job id. Reports progress as it goes. | about a minute |
-| `search_memory(query, k?)` | The `k` (default 5, at most 20) passages in memory closest to the query. No web, no LLM. | under a second |
+| `research(question, strategy?, scope?)` | Plans, searches the web and memory, and returns a report whose claims cite numbered sources, plus the job id. Reports progress as it goes. | about a minute |
+| `search_memory(query, k?, scope?)` | The `k` (default 5, at most 20) passages in memory closest to the query. No web, no LLM. | under a second |
 | `get_sources(job_id)` | A job's sources in the report's `[n]` order, or its status if it hasn't finished. | instant |
+| `list_documents()` | The files uploaded to the API, with their passage counts. | instant |
+
+`scope` is what a call reads: `web` (the default), `docs` (only the files
+uploaded to the API, with no web search at all) or `both`
+([ADR 0010](adr/0010-own-documents.md)). Files are uploaded through the API
+or the UI, not through the MCP server: `curl -T notes.pdf
+localhost:8000/documents/notes.pdf`. The host decides when to use `docs`; the
+server's instructions tell it to when the user asks about their own files.
 
 ## Before you add it
 
@@ -32,7 +40,7 @@ claude mcp add deep-research -e API_URL=http://localhost:8000 -- \
   uv run --directory /absolute/path/to/Deep-Research-Agent python -m app.mcp_server
 ```
 
-Run `/mcp` in a session to see it connected with its three tools. Then ask, for
+Run `/mcp` in a session to see it connected with its four tools. Then ask, for
 example, "Use deep-research to research what Reciprocal Rank Fusion is."
 By default it is added for you in this project only (`--scope local`);
 `--scope user` adds it everywhere, `--scope project` shares it through the

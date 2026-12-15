@@ -18,7 +18,7 @@ from mcp import Client  # noqa: E402
 
 from app.api_client import AsyncResearchApi, Event  # noqa: E402
 from app.mcp_server import PASSAGE_CHARS, Progress, check_summary, create_server  # noqa: E402
-from src.api.app import Services, create_app  # noqa: E402
+from src.api.app import Documents, Services, create_app  # noqa: E402
 from src.api.runner import JobRunner  # noqa: E402
 from src.memory.store import Retrieved  # noqa: E402
 from tests.fakes import InMemoryJobStore  # noqa: E402
@@ -26,7 +26,7 @@ from tests.test_api import ScriptedOrchestrator, recording_search  # noqa: E402
 
 
 @asynccontextmanager
-async def connected(orchestrator=None, *, search=None, transport=None):
+async def connected(orchestrator=None, *, search=None, transport=None, documents=None):
     """An MCP client connected to the server, which talks to an in-process API
     (or to `transport`, to fake an API that is down)."""
     jobs = InMemoryJobStore()
@@ -41,7 +41,7 @@ async def connected(orchestrator=None, *, search=None, transport=None):
         async def check_database():
             return None
 
-        return Services(jobs, runner, check_database, runner.aclose, search)
+        return Services(jobs, runner, check_database, runner.aclose, search, documents)
 
     app = create_app(services)
     async with app.router.lifespan_context(app):
@@ -56,13 +56,14 @@ def text_of(result) -> str:
     return "\n".join(block.text for block in result.content)
 
 
-async def test_lists_three_tools_with_their_inputs_and_hints():
+async def test_lists_its_tools_with_their_inputs_and_hints():
     async with connected() as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert set(tools) == {"research", "search_memory", "get_sources"}
+    assert set(tools) == {"research", "search_memory", "get_sources", "list_documents"}
     research = tools["research"].input_schema
     assert research["required"] == ["question"]
-    assert set(research["properties"]) == {"question", "strategy"}  # no ctx
+    assert set(research["properties"]) == {"question", "strategy", "scope"}  # no ctx
+    assert research["properties"]["scope"]["default"] == "web"
     assert tools["search_memory"].input_schema["properties"]["k"]["maximum"] == 20
     assert tools["research"].annotations.read_only_hint is False
     assert tools["search_memory"].annotations.read_only_hint is True
@@ -141,7 +142,7 @@ async def test_search_memory_lists_passages_and_trims_long_ones():
     search = recording_search(chunks)
     async with connected(search=search) as client:
         result = await client.call_tool("search_memory", {"query": "RRF", "k": 2})
-    assert search.calls == [("RRF", "hybrid", 2)]
+    assert search.calls == [("RRF", "hybrid", 2, "web")]
     text = text_of(result)
     assert text.startswith("2 passage(s) from memory (hybrid):")
     assert "[1] RRF: https://rrf.example\nRRF sums 1/(k + rank)." in text
@@ -218,3 +219,36 @@ def test_progress_grows_with_each_round_of_gaps():
     gaps = progress.on(Event(4, "gaps_found", {"iteration": 2, "subquestions": [{}, {}]}))
     assert gaps == (4.0, 7.0, "Iteration 2: 2 gap(s) to research")
     assert progress.on(Event(5, "report_ready", {}))[:2] == (7.0, 7.0)
+
+
+# ---- the user's documents ----
+
+
+async def test_research_and_search_can_read_the_users_documents(fake_store, fake_embedder):
+    async def embedder():
+        return fake_embedder
+
+    documents = Documents(fake_store, embedder)
+    await documents.add("my notes.md", b"The launch is on Friday.")
+    passage = Retrieved(
+        1, "The launch is on Friday.", "upload://my%20notes.md", "my notes.md", 0.5, "docs"
+    )
+    search = recording_search([passage])
+    orchestrator = ScriptedOrchestrator()
+    async with connected(orchestrator, search=search, documents=documents) as client:
+        listed = text_of(await client.call_tool("list_documents", {}))
+        await client.call_tool("research", {"question": "When?", "scope": "docs"})
+        found = text_of(
+            await client.call_tool("search_memory", {"query": "launch", "scope": "docs"})
+        )
+    assert listed == "- my notes.md (1 passages)"
+    assert orchestrator.scopes == ["docs"]
+    assert search.calls == [("launch", "hybrid", 5, "docs")]
+    assert found.startswith("1 passage(s) from the uploaded documents") and "upload://" not in found
+
+
+async def test_research_on_documents_says_when_there_are_none(fake_store):
+    async with connected(documents=Documents(fake_store, None)) as client:
+        assert "No documents yet" in text_of(await client.call_tool("list_documents", {}))
+        result = await client.call_tool("research", {"question": "When?", "scope": "docs"})
+    assert result.is_error and "upload one first" in text_of(result)

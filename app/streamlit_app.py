@@ -21,13 +21,14 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from app.api_client import ApiError, ResearchApi, visitor_ip
+from app.api_client import ApiError, ResearchApi, passages_from, visitor_ip
 from evals import compare, timing
 from evals.generate import RUNS_DIR, read_outputs
 from evals.judge import RESULTS_DIR
 from src.claims import map_sentences
 from src.config import settings
 from src.logging_setup import configure_logging
+from src.memory.documents import SUFFIXES, source_label
 from src.observability import STAGES
 
 configure_logging()
@@ -297,11 +298,11 @@ def answer_to_md(question, answer, sources):
 # data
 
 
-def _research(api: ResearchApi, question: str, strategy: str) -> dict:
+def _research(api: ResearchApi, question: str, strategy: str, scope: str = "web") -> dict:
     """Submit the question to the API and show its progress until the report is in."""
     # The visitor's address, so the API's per-IP limit counts visitors, not this UI.
     client_ip = visitor_ip(st.context.headers, st.context.ip_address)
-    job = api.submit(question, strategy, client_ip)
+    job = api.submit(question, strategy, client_ip, scope)
     with st.status("Queued...", expanded=True) as status:
         bar = None
         for event in api.events(job["id"]):
@@ -320,8 +321,7 @@ def _research(api: ResearchApi, question: str, strategy: str) -> dict:
             elif event.type == "worker_done":
                 if bar is not None:
                     bar.progress(data["done"] / data["total"])
-                source = "memory" if data.get("used_memory_only") else "the web"
-                found = f"{data['n_chunks']} passages from {source}"
+                found = f"{data['n_chunks']} passages from {passages_from(data)}"
                 outcome = "failed" if data["failed"] else found
                 st.write(f"{data['id']} done ({data['t']:.0f} s): {outcome}")
             elif event.type == "synthesis_started":
@@ -344,7 +344,7 @@ def _research(api: ResearchApi, question: str, strategy: str) -> dict:
     result = job["result"]
     return {
         "answer": result["answer"],
-        "sources": result["sources"],
+        "sources": [source_label(url) for url in result["sources"]],
         "verification": result.get("verification"),
         "cost": result["cost"].get("cost_usd", 0.0),
         "tokens": result["cost"].get("total_tokens", 0),
@@ -385,6 +385,65 @@ def _judges():
     return sorted({f.stem.split("__", 1)[1] for f in files})
 
 
+# What the user picks, and the API's name for it.
+SCOPES = {"Web": "web", "My documents": "docs", "Both": "both"}
+
+
+def _passages(n: int) -> str:
+    return f"{n} passage" + ("" if n == 1 else "s")
+
+
+def _documents(api: ResearchApi) -> None:
+    """Upload, list and delete the user's documents."""
+    with st.expander("My documents"):
+        st.caption(
+            "PDF, Markdown or text. They are stored in the agent's database, and only searched "
+            "when you choose them. Everyone who can open this app can read them."
+        )
+        # A new key after each upload empties the box, or every rerun would upload again.
+        turn = st.session_state.setdefault("upload_turn", 0)
+        files = st.file_uploader(
+            "Add files",
+            type=[s.removeprefix(".") for s in SUFFIXES],
+            accept_multiple_files=True,
+            key=f"upload_{turn}",
+            max_upload_size=settings.max_upload_mb,  # the API's limit, not Streamlit's 200 MB
+        )
+        if files and st.button("Upload"):
+            notes = []
+            for file in files:
+                try:
+                    with st.spinner(f"Reading {file.name}..."):
+                        done = api.add_document(file.name, file.getvalue())
+                    note = f"{file.name}: {done['status']}, {_passages(done['chunks'])}"
+                    if done["pages_without_text"]:
+                        blank = f"{done['pages_without_text']} of {done['pages']}"
+                        note += f"; {blank} pages have no text (scanned?) and were skipped"
+                    notes.append(("info", note))
+                except ApiError as e:
+                    notes.append(("error", f"{file.name}: {e}"))
+            st.session_state["upload_notes"] = notes
+            st.session_state["upload_turn"] = turn + 1
+            st.rerun()
+        for kind, note in st.session_state.pop("upload_notes", []):
+            getattr(st, kind)(note)
+        try:
+            found = api.documents()
+        except ApiError as e:
+            st.warning(str(e))
+            return
+        for doc in found:
+            c1, c2 = st.columns([6, 1])
+            c1.text(f"{doc['name']} ({_passages(doc['chunks'])})")
+            if c2.button("Delete", key=f"delete_{doc['name']}"):
+                try:
+                    api.delete_document(doc["name"])
+                except ApiError as e:
+                    st.error(str(e))
+                else:
+                    st.rerun()
+
+
 # UI: Ask a question
 
 with tab_run:
@@ -407,12 +466,23 @@ with tab_run:
                 index=options["strategies"].index(options["default"]),
                 help="closed_book answers from the model alone, with no retrieval (the baseline).",
             )
+        scope = "web"
+        if options.get("documents"):
+            choice = st.radio(
+                "Search in",
+                list(SCOPES),
+                horizontal=True,
+                help="My documents: no web search at all. Both: the web is searched for your "
+                "question, never for what your documents say.",
+            )
+            scope = SCOPES[choice]
+            _documents(api)
         st.caption(f"API: {settings.api_url}. The model is the API's configured one.")
 
         if st.button("Research", type="primary"):
             try:
                 st.session_state["last"] = {"question": question} | _research(
-                    api, question, strategy
+                    api, question, strategy, scope
                 )
             except ApiError as e:
                 st.session_state.pop("last", None)

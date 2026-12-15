@@ -36,6 +36,7 @@ class Job:
     finished_at: datetime | None = None
     result: dict | None = None
     error: str | None = None
+    scope: str = "web"  # what it may read: web, docs or both
 
     def to_dict(self) -> dict:
         """The job as the API returns it, with the seconds spent queued and running."""
@@ -47,6 +48,7 @@ class Job:
             "id": self.id,
             "question": self.question,
             "strategy": self.strategy,
+            "scope": self.scope,
             "status": self.status,
             "created_at": self.created_at.isoformat(),
             "started_at": self.started_at.isoformat() if self.started_at else None,
@@ -67,7 +69,7 @@ class JobEvent:
 
 
 class JobStore(Protocol):
-    async def create(self, question: str, strategy: str) -> Job: ...
+    async def create(self, question: str, strategy: str, scope: str = "web") -> Job: ...
     async def get(self, job_id: str) -> Job | None: ...
     async def start(self, job_id: str) -> None: ...
     async def finish(self, job_id: str, result: dict | None, error: str | None) -> None: ...
@@ -85,14 +87,15 @@ class PgJobStore:
     def __init__(self, store: MemoryStore):
         self.store = store
 
-    async def create(self, question: str, strategy: str) -> Job:
+    async def create(self, question: str, strategy: str, scope: str = "web") -> Job:
         pool = await self.store.connect()
         row = await pool.fetchrow(
-            "INSERT INTO jobs (id, question, strategy, status) VALUES ($1, $2, $3, 'queued') "
-            "RETURNING *",
+            "INSERT INTO jobs (id, question, strategy, scope, status) "
+            "VALUES ($1, $2, $3, $4, 'queued') RETURNING *",
             uuid.UUID(new_job_id()),
             question,
             strategy,
+            scope,
         )
         return _job(row)
 
@@ -181,4 +184,5 @@ def _job(row) -> Job:
         finished_at=row["finished_at"],
         result=json.loads(row["result"]) if row["result"] is not None else None,
         error=row["error"],
+        scope=row["scope"],
     )

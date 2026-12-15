@@ -65,6 +65,7 @@ The same image runs anywhere that runs containers.
 | `API_GLOBAL_RATE_LIMIT` | `150/day` | for everyone together: caps search credits and model spend |
 | `API_MAX_QUESTION_CHARS` | 300 | |
 | `API_MAX_CONCURRENT_JOBS` / `API_MAX_QUEUED_JOBS` | 2 / 5 | a cloud model can take two at once |
+| `API_DOCUMENTS` | `false` (the image's default) | there are no accounts: every visitor could read and delete every uploaded document |
 
 Set a spend cap in the model provider's console as well.
 

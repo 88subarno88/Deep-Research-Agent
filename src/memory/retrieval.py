@@ -91,10 +91,14 @@ class Retriever:
         self.embedder = embedder
 
     async def retrieve(
-        self, query: str, strategy: str = "hybrid", k: int | None = None
+        self,
+        query: str,
+        strategy: str = "hybrid",
+        k: int | None = None,
+        namespace: str = "web",
     ) -> RetrievalResult:
-        """The top `k` chunks (default RETRIEVAL_K; at most OVERFETCH_K for hybrid
-        and rerank, which fuse or rescore that many)."""
+        """The top `k` chunks of one namespace (default RETRIEVAL_K; at most
+        OVERFETCH_K for hybrid and rerank, which fuse or rescore that many)."""
         k = k or settings.retrieval_k
         if strategy not in RETRIEVAL_STRATEGIES:
             raise ValueError(
@@ -104,14 +108,14 @@ class Retriever:
             qvec = await self.embedder.embed_query_async(query)
         if strategy == "dense_only":
             with span("retrieve", strategy=strategy):
-                chunks = await self.store.dense_search(qvec, k)
+                chunks = await self.store.dense_search(qvec, k, namespace)
             return RetrievalResult(chunks, "dense_only")
 
         # hybrid + rerank both start by over-fetching from both arms in parallel.
         with span("retrieve", strategy=strategy):
             dense, sparse = await asyncio.gather(
-                self.store.dense_search(qvec, settings.overfetch_k),
-                self.store.keyword_search(query, settings.overfetch_k),
+                self.store.dense_search(qvec, settings.overfetch_k, namespace),
+                self.store.keyword_search(query, settings.overfetch_k, namespace),
             )
         fused = _rrf_fuse(dense, sparse, k=settings.rrf_k)
 

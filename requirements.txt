@@ -281,6 +281,8 @@ pygments==2.21.0
     # via rich
 pyjwt==2.15.1
     # via mcp
+pypdf==7.3.1
+    # via deep-research-agent
 python-dateutil==4.0.0
     # via pandas
 python-dotenv==1.2.4

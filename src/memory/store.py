@@ -9,6 +9,11 @@ Owns the connection pool and all SQL. Exposes:
   - document_hash / fresh_urls    let the worker skip unchanged or recent pages
   - dense_search(vec, k)          vector cosine nearest neighbours  -> the 'dense' arm
   - keyword_search(query, k)      full-text ranking (~BM25)         -> the 'sparse' arm
+  - list_documents, delete_document  the user's own documents (src/memory/documents.py)
+
+Every source and chunk is in one namespace: "web" for pages the agent fetched,
+"docs" for the user's own documents. A search reads exactly one, "web" unless
+told otherwise, so a private document can't turn up in a web answer.
 
 We register pgvector's asyncpg codec so we can pass/receive Python lists directly.
 """
@@ -23,6 +28,16 @@ from pgvector.asyncpg import register_vector
 
 from src.config import settings
 from src.memory.migrate import apply_migrations
+
+NAMESPACES = ("web", "docs")
+
+
+def _literal(namespace: str) -> str:
+    """The namespace as an SQL literal. Not a query parameter: Postgres uses a
+    partial index only when it sees the value while planning (migration 006)."""
+    if namespace not in NAMESPACES:
+        raise ValueError(f"unknown namespace {namespace!r}; expected one of {NAMESPACES}")
+    return f"'{namespace}'"
 
 
 def content_hash(text: str) -> str:
@@ -50,6 +65,7 @@ class Retrieved:
     source_url: str | None
     source_title: str | None
     score: float  # dense: cosine similarity; keyword: ts_rank
+    namespace: str = "web"
 
 
 class MemoryStore:
@@ -121,6 +137,7 @@ class MemoryStore:
         content: str,
         chunks: list,  # list[Chunk]
         embeddings: list[list[float]],
+        namespace: str = "web",
     ) -> str:
         """Store a page as the one document of its source.
 
@@ -128,21 +145,29 @@ class MemoryStore:
         the same content (nothing is written but the fetch time), or "replaced"
         if the content changed (the old document and its chunks are deleted).
 
+        A chunk whose metadata has its own url and title (a PDF's page) keeps
+        them. A URL stays in the namespace it was first stored in.
+
         Upserting the source row locks it, so two workers storing the same URL
         at once take turns, and the second sees the first one's document.
         """
+        _literal(namespace)  # validates it
         digest = content_hash(content)
         pool = await self.connect()
         async with pool.acquire() as conn:
             async with conn.transaction():
                 source_id = await conn.fetchval(
-                    """INSERT INTO sources (url, title) VALUES ($1, $2)
+                    """INSERT INTO sources (url, title, namespace) VALUES ($1, $2, $3)
                        ON CONFLICT (url)
                        DO UPDATE SET title = EXCLUDED.title, fetched_at = now()
+                       WHERE sources.namespace = EXCLUDED.namespace
                        RETURNING id""",
                     url,
                     title,
+                    namespace,
                 )
+                if source_id is None:
+                    raise ValueError(f"{url} is already stored in another namespace")
                 old = await conn.fetchrow(
                     "SELECT id, content_hash FROM documents WHERE source_id = $1", source_id
                 )
@@ -159,13 +184,22 @@ class MemoryStore:
                     digest,
                 )
                 rows = [
-                    (doc_id, url, title, c.content, emb, c.token_count)
+                    (
+                        doc_id,
+                        c.metadata.get("url") or url,
+                        c.metadata.get("title") or title,
+                        c.content,
+                        emb,
+                        c.token_count,
+                        namespace,
+                    )
                     for c, emb in zip(chunks, embeddings, strict=True)
                 ]
                 await conn.executemany(
                     """INSERT INTO chunks
-                       (document_id, source_url, source_title, content, embedding, token_count)
-                       VALUES ($1, $2, $3, $4, $5, $6)""",
+                       (document_id, source_url, source_title, content, embedding, token_count,
+                        namespace)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7)""",
                     rows,
                 )
         return "inserted" if old is None else "replaced"
@@ -204,40 +238,61 @@ class MemoryStore:
         return {r["url"] for r in rows}
 
     # ---- reads ----
-    async def dense_search(self, query_embedding: list[float], k: int) -> list[Retrieved]:
+    async def dense_search(
+        self, query_embedding: list[float], k: int, namespace: str = "web"
+    ) -> list[Retrieved]:
         pool = await self.connect()
         async with pool.acquire() as conn:
             rows = await conn.fetch(
-                """SELECT id, content, source_url, source_title,
+                f"""SELECT id, content, source_url, source_title, namespace,
                           1 - (embedding <=> $1) AS score
                    FROM chunks
+                   WHERE namespace = {_literal(namespace)}
                    ORDER BY embedding <=> $1
                    LIMIT $2""",
                 query_embedding,
                 k,
             )
-        return [
-            Retrieved(r["id"], r["content"], r["source_url"], r["source_title"], float(r["score"]))
-            for r in rows
-        ]
+        return [_retrieved(r) for r in rows]
 
-    async def keyword_search(self, query: str, k: int) -> list[Retrieved]:
+    async def keyword_search(self, query: str, k: int, namespace: str = "web") -> list[Retrieved]:
         pool = await self.connect()
         async with pool.acquire() as conn:
             rows = await conn.fetch(
-                """SELECT id, content, source_url, source_title,
+                f"""SELECT id, content, source_url, source_title, namespace,
                           ts_rank_cd(content_tsv, websearch_to_tsquery('english', $1)) AS score
                    FROM chunks
-                   WHERE content_tsv @@ websearch_to_tsquery('english', $1)
+                   WHERE namespace = {_literal(namespace)}
+                     AND content_tsv @@ websearch_to_tsquery('english', $1)
                    ORDER BY score DESC
                    LIMIT $2""",
                 query,
                 k,
             )
-        return [
-            Retrieved(r["id"], r["content"], r["source_url"], r["source_title"], float(r["score"]))
-            for r in rows
-        ]
+        return [_retrieved(r) for r in rows]
+
+    async def list_documents(self) -> list[dict]:
+        """The user's documents, newest first: name, url, when added, chunks."""
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT s.title AS name, s.url, s.fetched_at AS added_at,
+                          (SELECT count(*) FROM chunks c
+                           JOIN documents d ON d.id = c.document_id
+                           WHERE d.source_id = s.id) AS chunks
+                   FROM sources s WHERE s.namespace = 'docs'
+                   ORDER BY s.fetched_at DESC, s.id DESC"""
+            )
+        return [dict(r) for r in rows]
+
+    async def delete_document(self, url: str) -> bool:
+        """Delete one of the user's documents and its chunks; False if there's none."""
+        pool = await self.connect()
+        async with pool.acquire() as conn:
+            deleted = await conn.fetchval(
+                "DELETE FROM sources WHERE url = $1 AND namespace = 'docs' RETURNING id", url
+            )
+        return deleted is not None
 
     async def count_chunks(self) -> int:
         pool = await self.connect()
@@ -262,6 +317,17 @@ class MemoryStore:
                    FROM chunks"""
             )
         return dict(row)
+
+
+def _retrieved(row) -> Retrieved:
+    return Retrieved(
+        row["id"],
+        row["content"],
+        row["source_url"],
+        row["source_title"],
+        float(row["score"]),
+        row["namespace"],
+    )
 
 
 # A module-level singleton is convenient for the orchestrator + streamlit app.

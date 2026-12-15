@@ -25,6 +25,11 @@ sub-questions, "single" searches once for the question itself, and "auto" has a
 classifier (src/agents/effort.py) pick. Corpus builds always do the full
 research.
 
+`run(query, scope=...)` sets what a question may read: "web" (the default),
+"docs" (the user's documents, no web) or "both" (src/agents/worker.py). With
+"both" there is no research loop: its gap finder reads the draft, documents
+included, and what it asks next would be searched on the web.
+
 With MAX_ITERATIONS above 1 the run is a research loop: after each report, a
 gap finder (src/agents/gaps.py) lists what it still doesn't answer as new
 sub-questions; they are researched and the report is written again, until no
@@ -57,6 +62,7 @@ from src.agents.planner import Plan, SubQuestion, fallback_plan, plan_query
 from src.agents.synthesizer import Report, researched, synthesize
 from src.agents.verifier import load_nli, verify
 from src.agents.worker import (
+    SCOPES,
     WORKER_MODES,
     FetchForbidden,
     SourceUnavailable,
@@ -161,6 +167,7 @@ class RunResult:
     drafts: list[Draft] = field(default_factory=list)
     # How much research it got: one search, or planned. None: closed book.
     effort: Effort | None = None
+    scope: str = "web"  # what it could read: web, docs or both
 
     @property
     def iterations(self) -> int:
@@ -228,21 +235,33 @@ class Orchestrator:
         if settings.verify_claims:
             await asyncio.to_thread(load_nli)  # likewise: fail early, off the event loop
 
-    async def run(self, query: str, on_event: EventHandler | None = None) -> RunResult:
+    def check_scope(self, scope: str) -> None:
+        if scope not in SCOPES:
+            raise ValueError(f"unknown scope {scope!r}; expected one of {SCOPES}")
+        if scope != "web" and (self.closed_book or self.mode != "live"):
+            what = "closed_book reads nothing" if self.closed_book else f"a {self.mode} run"
+            raise ValueError(f"scope {scope!r} needs a live run with retrieval ({what})")
+
+    async def run(
+        self, query: str, on_event: EventHandler | None = None, scope: str = "web"
+    ) -> RunResult:
         """One question, as its own trace: the result carries the trace id and
         the time spent in each stage (src/observability.py). `on_event` gets
         the progress events listed in the module docstring."""
+        self.check_scope(scope)
         emit = _Emitter(on_event)
-        with root_span("run", strategy=self.strategy, mode=self.mode, question=query) as root:
+        attributes = {"strategy": self.strategy, "mode": self.mode, "scope": scope}
+        with root_span("run", question=query, **attributes) as root:
             trace_id = root.get_span_context().trace_id
             run_spans.watch(trace_id)
             try:
-                result = await self._run(query, emit)
+                result = await self._run(query, emit, scope)
             except BaseException as exc:
                 run_spans.pop(trace_id)
                 if isinstance(exc, Exception):  # not on cancellation
                     await emit("error", message=str(exc) or type(exc).__name__)
                 raise
+        result.scope = scope
         result.trace_id = trace_id_hex(root)
         result.timings = stage_timings(run_spans.pop(trace_id))
         if result.error:
@@ -251,7 +270,7 @@ class Orchestrator:
             await emit("report_ready", n_sources=len(result.report.sources))
         return result
 
-    async def _run(self, query: str, emit: _Emitter) -> RunResult:
+    async def _run(self, query: str, emit: _Emitter, scope: str = "web") -> RunResult:
         cost = CostTracker()
         plan = Plan(subquestions=[])
         worker_results: list[WorkerResult] = []
@@ -271,10 +290,11 @@ class Orchestrator:
                     for sq in plan.subquestions
                 ],
             )
-            worker_results = await self.run_workers(plan, cost, emit)
+            worker_results = await self.run_workers(plan, cost, emit, scope)
             report = await self._write(query, worker_results, cost, emit)
             drafts: list[Draft] = []
-            for iteration in range(2, settings.max_iterations + 1):
+            iterations = 1 if scope == "both" else settings.max_iterations
+            for iteration in range(2, iterations + 1):
                 room = settings.max_total_subquestions - len(plan.subquestions)
                 with span("gaps", iteration=iteration):
                     gaps = await find_gaps(
@@ -309,7 +329,7 @@ class Orchestrator:
                         for sq, gap in zip(new, gaps, strict=True)
                     ],
                 )
-                worker_results += await self.run_workers(Plan(subquestions=new), cost, emit)
+                worker_results += await self.run_workers(Plan(subquestions=new), cost, emit, scope)
                 report = await self._write(query, worker_results, cost, emit)
             return RunResult(
                 query,
@@ -375,7 +395,11 @@ class Orchestrator:
         return Report(text=resp.text, sources=[])
 
     async def run_workers(
-        self, plan: Plan, cost: CostTracker, emit: _Emitter | None = None
+        self,
+        plan: Plan,
+        cost: CostTracker,
+        emit: _Emitter | None = None,
+        scope: str = "web",
     ) -> list[WorkerResult]:
         """Run sub-questions in dependency waves; each wave runs concurrently.
 
@@ -395,6 +419,7 @@ class Orchestrator:
             cost,
             self.strategy,
             mode=self.mode,
+            scope=scope,
         )
         results: dict[str, WorkerResult] = {}
         by_id = {sq.id: sq for sq in plan.subquestions}
@@ -417,6 +442,7 @@ class Orchestrator:
                 id=sid,
                 question=question,
                 n_chunks=len(result.chunks),
+                n_docs=result.n_docs,
                 used_memory_only=result.used_memory_only,
                 failed=result.failed,
                 done=len(done),

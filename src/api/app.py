@@ -1,17 +1,28 @@
 """
 The research API: submit a question, then poll it or stream its progress.
 
-    POST /research               {"question": ..., "strategy": "hybrid"} -> 202, a job
+    POST /research               {"question": ..., "strategy": "hybrid", "scope": "web"}
+                                 -> 202, a job
     GET  /research/{id}          the job: status, timings, and the report when done
     GET  /research/{id}/stream   its progress as server-sent events, ending with
                                  `report_ready` or `error`; resumes from Last-Event-ID
     GET  /strategies             the retrieval strategies a job may use
-    GET  /memory/search?q=&k=    the passages in memory closest to q (no web, no LLM)
+    GET  /memory/search?q=&k=    the passages in memory closest to q (no web, no LLM);
+                                 scope=docs searches the uploaded documents
+    GET  /documents              the uploaded documents
+    PUT  /documents/{name}       upload one (the body is the file), or replace it
+    DELETE /documents/{name}     delete one
     GET  /health                 database reachable, jobs queued and running
 
 A question may be at most API_MAX_QUESTION_CHARS long, and each client IP may
 submit API_RATE_LIMIT questions, and everyone together API_GLOBAL_RATE_LIMIT
 (429 beyond either, with Retry-After). API_STRATEGIES limits the strategies.
+
+`scope` is what a question may read: "web" (the default), "docs" (the uploaded
+documents, with no web search at all) or "both". There are no accounts, so
+everyone who can reach the API shares the documents: API_DOCUMENTS=false turns
+them off. Uploads are a PUT, which a browser won't send from another site
+without asking this API first; a form POST it would (docs/adr/0010).
 
 Run it with `make api` (uvicorn on port 8000). Jobs run in this process, a
 bounded number at a time (src/api/runner.py); jobs and events live in Postgres
@@ -27,6 +38,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -38,9 +50,11 @@ from slowapi.util import get_remote_address
 from src.api.jobs import JobEvent, JobStore, PgJobStore
 from src.api.runner import JobRunner, QueueFull
 from src.config import settings
+from src.memory.documents import DocumentError, Stored, add_document, check_name, document_url
 from src.memory.retrieval import RETRIEVAL_STRATEGIES
 from src.memory.store import MemoryStore, Retrieved
 from src.memory.store import store as default_store
+from src.models.embeddings import EmbeddingClient
 from src.orchestrator import STRATEGIES, TERMINAL_EVENTS, Orchestrator
 
 log = logging.getLogger(__name__)
@@ -71,8 +85,25 @@ class Orchestrators:
             await orchestrator.aclose()
 
 
-# (query, retrieval strategy, k) -> the top k passages in memory
-Search = Callable[[str, str, int], Awaitable[list[Retrieved]]]
+# (query, retrieval strategy, k, namespace) -> the top k passages in memory
+Search = Callable[[str, str, int, str], Awaitable[list[Retrieved]]]
+
+
+@dataclass
+class Documents:
+    """The uploaded documents: a store, and the embedder once it's loaded."""
+
+    store: MemoryStore
+    embedder: Callable[[], Awaitable[EmbeddingClient]]
+
+    async def list(self) -> list[dict]:
+        return await self.store.list_documents()
+
+    async def add(self, name: str, data: bytes) -> Stored:
+        return await add_document(self.store, await self.embedder(), name, data)
+
+    async def delete(self, name: str) -> bool:
+        return await self.store.delete_document(document_url(name))
 
 
 @dataclass
@@ -82,6 +113,7 @@ class Services:
     check_database: Callable[[], Awaitable[None]]
     close: Callable[[], Awaitable[None]]
     search: Search | None = None
+    documents: Documents | None = None
 
 
 async def default_services() -> Services:
@@ -112,9 +144,12 @@ async def default_services() -> Services:
         pool = await store.connect()
         await pool.fetchval("SELECT 1")
 
-    async def search(query: str, strategy: str, k: int) -> list[Retrieved]:
+    async def search(query: str, strategy: str, k: int, namespace: str) -> list[Retrieved]:
         orchestrator = await orchestrators.get(strategy)
-        return (await orchestrator.retriever.retrieve(query, strategy, k)).chunks
+        return (await orchestrator.retriever.retrieve(query, strategy, k, namespace)).chunks
+
+    async def embedder() -> EmbeddingClient:
+        return (await orchestrators.get(search_strategy())).embedder
 
     async def close() -> None:
         warming.cancel()
@@ -122,7 +157,8 @@ async def default_services() -> Services:
         await orchestrators.aclose()
         await store.close()
 
-    return Services(jobs, runner, check_database, close, search)
+    documents = Documents(store, embedder) if documents_enabled() else None
+    return Services(jobs, runner, check_database, close, search, documents)
 
 
 def offered_strategies() -> list[str]:
@@ -142,9 +178,21 @@ def retrieval_strategies() -> list[str]:
     return [s for s in offered_strategies() if s in RETRIEVAL_STRATEGIES]
 
 
+def search_strategy() -> str:
+    """The strategy for searches without one: the default, if it searches memory."""
+    offered = retrieval_strategies()
+    return default_strategy() if default_strategy() in offered else offered[0]
+
+
+def documents_enabled() -> bool:
+    """API_DOCUMENTS, and a strategy that could read them."""
+    return settings.api_documents and bool(retrieval_strategies())
+
+
 class ResearchRequest(BaseModel):
     question: str = Field(min_length=1)
     strategy: str | None = Field(default=None, validate_default=True)
+    scope: Literal["web", "docs", "both"] = "web"
 
     @field_validator("question")
     @classmethod
@@ -217,10 +265,21 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
     def get_services(request: Request) -> Services:
         return request.app.state.services
 
+    def documents_of(request: Request) -> Documents:
+        documents = get_services(request).documents
+        if documents is None:
+            raise HTTPException(403, "documents are turned off on this server")
+        return documents
+
     async def submit(body: ResearchRequest, request: Request, response: Response) -> dict:
         svc = get_services(request)
+        if body.scope != "web":
+            if body.strategy not in RETRIEVAL_STRATEGIES:
+                raise HTTPException(422, f"{body.strategy} reads nothing; use scope 'web'")
+            if not await documents_of(request).list():
+                raise HTTPException(409, "there are no documents yet; upload one first")
         try:
-            job = await svc.runner.submit(body.question, body.strategy)
+            job = await svc.runner.submit(body.question, body.strategy, body.scope)
         except QueueFull as exc:
             raise HTTPException(503, str(exc), headers={"Retry-After": "30"}) from None
         response.headers["Location"] = f"/research/{job.id}"
@@ -266,7 +325,53 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
 
     @app.get("/strategies")
     async def strategies() -> dict:
-        return {"strategies": offered_strategies(), "default": default_strategy()}
+        return {
+            "strategies": offered_strategies(),
+            "default": default_strategy(),
+            "documents": documents_enabled(),
+        }
+
+    @app.get("/documents")
+    async def list_documents(request: Request) -> dict:
+        found = await documents_of(request).list()
+        return {
+            "documents": [
+                {"name": d["name"], "chunks": d["chunks"], "added_at": d["added_at"].isoformat()}
+                for d in found
+            ]
+        }
+
+    @app.put("/documents/{name}")
+    async def put_document(name: str, request: Request, response: Response) -> dict:
+        documents = documents_of(request)
+        limit = settings.max_upload_mb * 1024 * 1024
+        too_big = HTTPException(413, f"the file is over {settings.max_upload_mb} MB")
+        try:
+            name = check_name(name)  # before reading the file
+            declared = request.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > limit:
+                raise too_big
+            data = bytearray()
+            async for part in request.stream():  # the header may be missing or wrong
+                data += part
+                if len(data) > limit:
+                    raise too_big
+            stored = await documents.add(name, bytes(data))
+        except DocumentError as exc:
+            raise HTTPException(422, str(exc)) from None
+        response.status_code = 201 if stored.status == "inserted" else 200
+        return {
+            "name": stored.name,
+            "status": stored.status,
+            "chunks": stored.chunks,
+            "pages": stored.pages,
+            "pages_without_text": stored.pages_without_text,
+        }
+
+    @app.delete("/documents/{name}", status_code=204)
+    async def delete_document(name: str, request: Request) -> None:
+        if not await documents_of(request).delete(name):
+            raise HTTPException(404, f"no document {name!r}")
 
     @app.get("/memory/search")
     async def search_memory(
@@ -274,21 +379,25 @@ def create_app(services: Callable[[], Awaitable[Services]] = default_services) -
         q: str = Query(min_length=1, max_length=settings.api_max_question_chars),
         k: int = Query(5, ge=1, le=settings.overfetch_k),
         strategy: str | None = None,
+        scope: Literal["web", "docs"] = "web",
     ) -> dict:
         svc = get_services(request)
+        if scope == "docs":
+            documents_of(request)  # 403 if they're off
         offered = retrieval_strategies()
         if svc.search is None or not offered:
             raise HTTPException(503, "memory search isn't available here")
         if strategy is None:
-            strategy = default_strategy() if default_strategy() in offered else offered[0]
+            strategy = search_strategy()
         elif strategy not in offered:
             raise HTTPException(422, f"unknown strategy {strategy!r}; expected one of {offered}")
         if not q.strip():
             raise HTTPException(422, "the query is empty")
-        chunks = await svc.search(q.strip(), strategy, k)
+        chunks = await svc.search(q.strip(), strategy, k, scope)
         return {
             "query": q.strip(),
             "strategy": strategy,
+            "scope": scope,
             "results": [
                 {
                     "chunk_id": c.chunk_id,

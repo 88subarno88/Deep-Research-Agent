@@ -15,6 +15,7 @@ dependencies = [
     "pgvector>=0.3.0",
     "pydantic>=2.6",
     "pydantic-settings>=2.2",
+    "pypdf>=7.3",
     "sentence-transformers>=6.0",
     "slowapi>=0.1.9",
     "uvicorn>=0.30",
@@ -24,7 +25,7 @@ dependencies = [
 # Streamlit UI (reportlab builds the PDF export).
 ui = [
     "reportlab>=4.0",
-    "streamlit>=1.33",
+    "streamlit>=1.68",
 ]
 # Optional export of the run's spans over OTLP/HTTP: to Langfuse (set its
 # keys) or any OpenTelemetry collector (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT).
