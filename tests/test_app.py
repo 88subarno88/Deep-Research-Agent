@@ -112,7 +112,9 @@ def test_a_question_goes_through_the_api_with_live_progress():
     assert not app.exception and not app.error
     texts = [m.value for m in app.markdown]
     assert "RRF sums reciprocal ranks [1]." in texts
-    assert any("q1 done (9 s): 5 passages from memory" in t for t in texts)
+    # Each sub-question's progress is drawn in the plan diagram, an iframe.
+    plan = app.get("iframe")[-1].proto.srcdoc
+    assert "Q1 · Done" in plan and "5 passages · memory · 9 s" in plan
     assert any("Writing from 5 passages" in t for t in texts)
     assert {m.label: m.value for m in app.metric}["Time"] == "30 s"
 
